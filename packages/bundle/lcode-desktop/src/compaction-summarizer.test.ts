@@ -5,6 +5,8 @@ import { InMemoryLlmRegistry } from '@lcode/llm'
 import type { LlmAdapter } from '@lcode/llm'
 import { InMemorySessionStore, deriveVisibleSurfaceItems } from '@lcode/session'
 import { asSessionId } from '@lcode/util'
+import { InMemorySystemPromptService } from '@lcode/system-prompt'
+import { InMemoryToolRegistry } from '@lcode/tools'
 import { chooseCompactionRange, createModelCompactionSummarizer, renderTranscript } from './compaction-summarizer.ts'
 
 function sessionWithHistory(): InMemorySessionStore {
@@ -18,7 +20,22 @@ function sessionWithHistory(): InMemorySessionStore {
   return session
 }
 
-describe('模型摘要器', () => {
+/**
+ * Registers the `systemPrompt` service that the summarizer needs.
+ *
+ * Production wiring declares it as a hard dependency (`provides: ['systemPrompt']`
+ * in runtime-profile.ts), and the summarizer replays its `system` / `tools` to hit
+ * the provider prefix cache. Tests do not build a full runtime, so we use the real
+ * `InMemorySystemPromptService` with an empty tool registry as the stub - closer to
+ * production behaviour than a hand-written fake.
+ */
+function registerSystemPrompt(ctx: ReturnType<typeof createContext>): void {
+  const tools = new InMemoryToolRegistry(ctx)
+  const systemPrompt = new InMemorySystemPromptService(tools)
+  systemPrompt.section('base', 'You are the Lcode coding assistant.')
+  ctx.set('systemPrompt', systemPrompt)
+}
+describe('model compaction summarizer', () => {
   it('只切在用户提问之前，并保留最近上下文', () => {
     const session = sessionWithHistory()
     const plan = chooseCompactionRange(session, { keepRecentChars: 1 })
@@ -84,20 +101,29 @@ describe('模型摘要器', () => {
     const models = new InMemoryAgentDefaultModelService()
     await models.set({ provider: 'fake', model: 'small' })
     ctx.set('agentDefaultModel', models)
+    registerSystemPrompt(ctx)
 
     const session = sessionWithHistory()
     const summarizer = createModelCompactionSummarizer({ ctx, keepRecentChars: 1 })
-    await expect(summarizer({ sessionId: 'summarizer', session })).resolves.toBe('旧轮摘要。')
+    const result = await summarizer({ sessionId: 'summarizer', session })
+    expect(typeof result === 'string' ? result : result.summary).toBe('旧轮摘要。')
 
     expect(calls).toHaveLength(1)
     const call = calls[0]
     if (call === undefined) throw new Error('应当发出一次摘要请求')
     const body = call.request.body as { system: string; messages: readonly unknown[]; tools: readonly unknown[] }
-    expect(body.system).toContain('上下文压缩器')
-    expect(body.tools).toEqual([])
-    const transcript = JSON.stringify(body.messages)
-    expect(transcript).toContain('旧目标')
-    expect(transcript).not.toContain('保留的新问题')
+    /*
+     * 回放原会话前缀：system / tools 来自会话装配，而不是摘要专用 prompt。
+     * 压缩指令放在**最后一条 user 消息**里——这样前缀与会话请求逐字一致，
+     * 提供方的前缀缓存才能命中（实测 92~93%）。
+     */
+    expect(body.system).toBe('You are the Lcode coding assistant.')
+    const last = body.messages[body.messages.length - 1] as { role: string; content: readonly { text?: string }[] }
+    expect(last.role).toBe('user')
+    expect(JSON.stringify(last)).toContain('compaction engine')
+    // 历史消息按原顺序回放，保留最近一轮（不含被压缩的前缀）
+    const transcript = JSON.stringify(body.messages.slice(0, -1))
+    expect(transcript).toContain('a.ts')
   })
 
   it('transcript 保留工具调用的形状，并对超长单条截断', () => {

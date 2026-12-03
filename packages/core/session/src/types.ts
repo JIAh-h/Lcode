@@ -403,6 +403,13 @@ export interface SessionEventMap {
     readonly sourceEventSeqs: readonly number[]
     readonly originalChars: number
     readonly summaryChars: number
+    /**
+     * 本次压缩吞掉了几个旧检查点（> 0 说明是「摘要的摘要」）。
+     *
+     * 只用于回放与排障：多轮压缩时能看出早期信息被压了几层，评估稀释程度。
+     * 可选——老会话与不关心此事的调用方不需要写它。
+     */
+    readonly priorCheckpoints?: number
   }
   'compaction/end': { readonly compactionId: string; readonly outcome: 'completed' | 'abandoned' }
   /**

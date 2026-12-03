@@ -112,8 +112,41 @@ function isImageBlock(block: ContentBlock): block is ImageBlock {
   return block.type === 'image' || block.type === 'image-ref'
 }
 
+/**
+ * 判断一条用户消息是否是「压缩检查点」。
+ *
+ * 压缩写入的检查点形如：
+ *   <前导语英文段落>
+ *
+ *   <compacted-summary>
+ *   ...摘要正文...
+ *   </compacted-summary>
+ *
+ * 旧格式是 `[Conversation summary]` 开头。两种都要认——老会话里存量的检查点
+ * 仍是旧格式，不兼容会让它们直接以普通用户消息的形式铺在界面上。
+ */
 function isSummaryText(text: string): boolean {
-  return text.startsWith('[Conversation summary]')
+  return text.startsWith('[Conversation summary]') || text.includes(CHECKPOINT_MARKER)
+}
+
+/** 压缩检查点的包裹标签，与 compaction-summary 写入时保持一致 */
+const CHECKPOINT_MARKER = '<compacted-summary>'
+
+/**
+ * 从检查点正文里剥掉前导语与标签，只留摘要本身。
+ *
+ * 前导语是给模型看的（告诉它这是历史背景），对用户没有信息量，展示时去掉。
+ */
+function summaryBodyFrom(text: string): string {
+  const start = text.indexOf(CHECKPOINT_MARKER)
+  if (start < 0) {
+    return text.startsWith('[Conversation summary]')
+      ? text.slice('[Conversation summary]'.length).trim()
+      : text.trim()
+  }
+  const bodyStart = start + CHECKPOINT_MARKER.length
+  const end = text.indexOf('</compacted-summary>', bodyStart)
+  return text.slice(bodyStart, end < 0 ? undefined : end).trim()
 }
 
 /** 附件图按需读取：长会话里不会因为几十张 base64 把首屏拖住。 */
@@ -941,7 +974,7 @@ export function SessionStream({
         const item = items[index]
         if (item === undefined) continue
         const text = blocksToText(item.message.content)
-        if (isSummaryText(text)) return text.slice('[Conversation summary]'.length).trim()
+        if (isSummaryText(text)) return summaryBodyFrom(text)
       }
       return null
     } catch {

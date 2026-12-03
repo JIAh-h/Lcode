@@ -181,7 +181,7 @@ import { join, resolve } from 'node:path'
 import { normalizePath } from '@lcode/fs'
 import type { FsService } from '@lcode/fs'
 import { createBuiltinRuntimeProfile, type BuiltinRuntimeProfileId } from './runtime-profile.ts'
-import { chooseCompactionRange, createModelCompactionSummarizer, type CompactionRangePlan, type CompactionSummarizer } from './compaction-summarizer.ts'
+import { chooseCompactionRange, createModelCompactionSummarizer, type CompactionRangePlan, type CompactionSummarizer , normalizeSummaryResult, type CompactionSummaryResult } from './compaction-summarizer.ts'
 import { registerContextRecovery } from './auto-compaction.ts'
 
 declare module '@lcode/context' {
@@ -1321,11 +1321,15 @@ async function mountDesktopSpine(
 ): Promise<MountedAgentRuntime> {
   const { ctx } = services
   const getSession = (sessionId: string): SessionService => sessions.sessionServiceFor(sessionId)
+  /*
+   * 预览缓存：存 `summarized` 而不是单个字符串——摘要器现在同时返回 usage /
+   * provider / model（真实 token 成本），应用压缩时要一并传给 compact 写进事件。
+   */
   const previews = new Map<string, {
     readonly sessionId: string
     readonly revision: number
     readonly plan: CompactionRangePlan
-    readonly summary: string
+    readonly summarized: CompactionSummaryResult
     readonly expiresAt: number
   }>()
   // ⑥ 边界层：`agents.*`（对话入口）
@@ -1385,11 +1389,11 @@ async function mountDesktopSpine(
       }
       // 只在用户显式请求预览/压缩时调用摘要器；没有任何自动触发路径
       const summarize = options.compactionSummarizer ?? createModelCompactionSummarizer({ ctx })
-      const summary = await summarize({
+      const summarized = normalizeSummaryResult(await summarize({
         sessionId,
         session,
         ...(keepRecentTurns === undefined ? {} : { keepRecentTurns }),
-      })
+      }))
       const previewId = randomUUID()
       // 每个会话只保留最新一份预览，避免旧摘要被误用
       for (const [id, entry] of previews) if (entry.sessionId === sessionId) previews.delete(id)
@@ -1397,15 +1401,15 @@ async function mountDesktopSpine(
         sessionId,
         revision: session.length,
         plan,
-        summary,
+        summarized,
         expiresAt: Date.now() + PREVIEW_TTL_MS,
       })
       return {
         previewId,
-        summary,
+        summary: summarized.summary,
         plan,
         originalChars: plan.prefixChars,
-        summaryChars: summary.length,
+        summaryChars: summarized.summary.length,
         revision: session.length,
       }
     },
@@ -1423,10 +1427,14 @@ async function mountDesktopSpine(
       }
       const result = ctx.get('compaction').compact({
         session,
-        summary: preview.summary,
+        summary: preview.summarized.summary,
         start: preview.plan.start,
         end: preview.plan.end,
         trigger: 'manual',
+        /* 把预览时拿到的真实用量带进来：压缩事件才能记录 token 成本与缓存命中 */
+        ...(preview.summarized.usage === undefined ? {} : { usage: preview.summarized.usage }),
+        ...(preview.summarized.provider === undefined ? {} : { provider: preview.summarized.provider }),
+        ...(preview.summarized.model === undefined ? {} : { model: preview.summarized.model }),
       })
       previews.delete(previewId)
       return result
@@ -1442,13 +1450,16 @@ async function mountDesktopSpine(
       const plan = chooseCompactionRange(session)
       if (plan === undefined) throw new Error('没有可压缩的安全范围：最近的轮次或固定标记阻止了压缩')
       const summarize = options.compactionSummarizer ?? createModelCompactionSummarizer({ ctx })
-      const summary = await summarize({ sessionId, session })
+      const summarized = normalizeSummaryResult(await summarize({ sessionId, session }))
       return ctx.get('compaction').compact({
         session,
-        summary,
+        summary: summarized.summary,
         start: plan.start,
         end: plan.end,
         trigger: 'manual',
+        ...(summarized.usage === undefined ? {} : { usage: summarized.usage }),
+        ...(summarized.provider === undefined ? {} : { provider: summarized.provider }),
+        ...(summarized.model === undefined ? {} : { model: summarized.model }),
       })
     },
     subagents: ctx.get('subagents') as InprocessSubagentService,

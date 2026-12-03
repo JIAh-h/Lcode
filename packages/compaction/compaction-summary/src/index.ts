@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { deriveTurnMarkers, deriveVisibleSurfaceItems } from '@lcode/session'
-import type { ContentBlock, ModelMessage, SessionService } from '@lcode/session'
+import type { ContentBlock, ModelMessage, SessionService, TokenUsage } from '@lcode/session'
 import type { CompactionResult, CompactionService, CompactionUndoResult } from '@lcode/compaction'
+import { appendAuditAppendix, auditSummary } from './audit.ts'
+import { collectMergeFacts } from './merge.ts'
+
+/**
+ * 检查点前导语。
+ *
+ * 摘要被包成 `user` 角色写入日志，模型容易把它当成"用户刚说的话"。
+ * 这段前导明确告诉它：这是历史检查点，是已确立的背景，不要在回复里复述。
+ * 与 DSH 的做法一致。
+ */
+const CHECKPOINT_PREAMBLE =
+  'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.'
 
 /** P7-02 本地摘要 provider：只提交事务，不决定阈值也不自行调用模型。 */
 export function createLocalCompactionSummary(): CompactionService {
@@ -14,6 +26,9 @@ function compact(input: {
   readonly start?: number | undefined
   readonly end?: number | undefined
   readonly trigger?: 'manual' | 'threshold' | 'overflow' | undefined
+  readonly usage?: TokenUsage | undefined
+  readonly provider?: string | undefined
+  readonly model?: string | undefined
 }): CompactionResult {
   const log = input.session.events()
   if (hasActiveTransaction(log)) return rejected('active-transaction')
@@ -36,20 +51,63 @@ function compact(input: {
   if (summary === '' || summary.length >= original.length) {
     return { status: 'not-beneficial', originalChars: original.length, summaryChars: summary.length, shadowedSeqs: selected.map((item) => item.sourceSeq) }
   }
+  /*
+   * 机械校验：原文里的文件路径 / 错误码 / locator / 关键数字，摘要覆盖了多少。
+   *
+   * 不做语义判断，也不阻断压缩——缺失项以附录形式补在摘要末尾，成本几十个字符，
+   * 但能挡住「摘要里把 tools.ts 写成 tool.ts」这类静默错误。
+   * 详细的理由见 audit.ts 的文件头。
+   */
+  const audit = auditSummary(original, summary)
+  const finalSummary = appendAuditAppendix(summary, audit.missing)
+
   const compactionId = randomUUID()
   const shadowedSeqs = selected.map((item) => item.sourceSeq)
   input.session.append({ type: 'compaction/start', data: { compactionId, trigger: input.trigger ?? 'manual' } })
-  input.session.append({ type: 'compaction/summary', data: { compactionId, summary, sourceEventSeqs: shadowedSeqs, originalChars: original.length, summaryChars: summary.length }, sourceEventSeqs: shadowedSeqs, compactionId })
+  /*
+   * 多轮压缩：被遮蔽区间里可能已经含有上一次的检查点（「摘要的摘要」）。
+   * 记下数量，回放与排障时能看出早期事实被压了几层。
+   * prompt 里已要求「合并而非叠加」，这里是机械侧的事实记录。
+   */
+  const merge = collectMergeFacts(selected.map((item) => messageSizeText(item.message)), finalSummary.length)
+  input.session.append({
+    type: 'compaction/summary',
+    data: {
+      compactionId,
+      summary: finalSummary,
+      sourceEventSeqs: shadowedSeqs,
+      originalChars: original.length,
+      summaryChars: finalSummary.length,
+      ...(merge.priorCheckpoints > 0 ? { priorCheckpoints: merge.priorCheckpoints } : {}),
+      /*
+       * 真实用量：来自摘要请求回传的 usage（提供方给才能有）。
+       * 字符数回答不了「省了多少 token / 花了多少缓存」，这几个字段才行。
+       */
+      ...(input.usage === undefined ? {} : { usage: input.usage }),
+      ...(input.provider === undefined ? {} : { provider: input.provider }),
+      ...(input.model === undefined ? {} : { model: input.model }),
+    },
+    sourceEventSeqs: shadowedSeqs,
+    compactionId,
+  })
   input.session.append({
     type: 'user/message',
-    data: { role: 'user', content: [{ type: 'text', text: `[Conversation summary]\n${summary}` }] },
+    data: { role: 'user', content: [{ type: 'text', text: `${CHECKPOINT_PREAMBLE}\n\n<compacted-summary>\n${finalSummary}\n</compacted-summary>` }] },
     surfaceOp: { op: 'replace', start, end },
     sourceEventSeqs: shadowedSeqs,
     compactionId,
     shadowedSeqs,
   })
   input.session.append({ type: 'compaction/end', data: { compactionId, outcome: 'completed' }, compactionId })
-  return { status: 'compacted', compactionId, originalChars: original.length, summaryChars: summary.length, shadowedSeqs }
+  return {
+    status: 'compacted',
+    compactionId,
+    originalChars: original.length,
+    summaryChars: finalSummary.length,
+    shadowedSeqs,
+    ...(input.usage?.input === undefined ? {} : { shadowedTokens: input.usage.input }),
+    ...(input.usage?.output === undefined ? {} : { summaryTokens: input.usage.output }),
+  }
 }
 
 /**

@@ -11,12 +11,20 @@ import {
   chooseCompactionRange,
   createModelCompactionSummarizer,
   type CompactionRangeOptions,
+  normalizeSummaryResult,
   type CompactionSummarizer,
 } from './compaction-summarizer.ts'
 import { applySpillToSurface } from '@lcode/spill-local'
+import { shouldCompact } from './compaction-threshold.ts'
 
-/** 上下文用量达到窗口的 90% 时，在下一个步边界自动压缩。 */
-export const AUTO_COMPACTION_RATIO = 0.9
+/**
+ * 触发阈值由 `compactionThreshold()` 计算，不再用固定比例。
+ *
+ * 旧实现是「窗口 90%」——没给输出预留留空间，89% 时若本次要输出 8K 就可能直接溢出。
+ * 新公式取 `min(W × 0.85, W − O − B)`，详见 compaction-threshold.ts。
+ * 这个常量只为兼容旧引用保留。
+ */
+export const AUTO_COMPACTION_RATIO = 0.85
 
 export interface ContextRecoveryOptions {
   readonly ctx: Context
@@ -77,15 +85,18 @@ export function registerContextRecovery(input: ContextRecoveryOptions): Disposer
         ? { keepRecentChars: range.keepRecentChars }
         : { keepRecentTurns: range.keepRecentTurns }),
     })
-    const summary = await summarize({
+    const summarized = normalizeSummaryResult(await summarize({
       sessionId,
       session,
       ...(range.keepRecentTurns === undefined ? {} : { keepRecentTurns: range.keepRecentTurns }),
-    })
-    if (summary.trim() === '') return undefined
+    }))
+    if (summarized.summary.trim() === '') return undefined
     return input.ctx.get('compaction').compact({
       session,
-      summary,
+      summary: summarized.summary,
+      ...(summarized.usage === undefined ? {} : { usage: summarized.usage }),
+      ...(summarized.provider === undefined ? {} : { provider: summarized.provider }),
+      ...(summarized.model === undefined ? {} : { model: summarized.model }),
       start: plan.start,
       end: plan.end,
       trigger,
@@ -120,7 +131,11 @@ export function registerContextRecovery(input: ContextRecoveryOptions): Disposer
       tools: assembled.tools,
     })
     const used = measurement.providerTotal ?? measurement.total
-    if (used < window * AUTO_COMPACTION_RATIO) return
+    /*
+     * 用统一的阈值函数判定：它同时考虑「窗口比例」与「输出预留 + 安全余量」，
+     * 避免用量刚好低于 90% 却因为本次输出较大而溢出。
+     */
+    if (!shouldCompact(used, window)) return
 
     attemptedTurn.set(agent.sessionId, turn)
     try {

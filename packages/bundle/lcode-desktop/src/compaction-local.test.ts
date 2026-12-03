@@ -40,7 +40,7 @@ describe('P7-02 local compaction', () => {
     expect(compact.compact({ session: store, summary: 'Earlier summary.', start: 0, end: 2 }).status).toBe('compacted')
     expect(compact.compact({ session: store, summary: 'All work so far.', start: 0, end: 2 }).status).toBe('compacted')
     expect(store.deriveMessages()).toEqual([
-      { role: 'user', content: [{ type: 'text', text: '[Conversation summary]\nAll work so far.' }] },
+      { role: 'user', content: [{ type: 'text', text: `This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-summary>\nAll work so far.\n</compacted-summary>` }] },
     ])
   })
 

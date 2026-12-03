@@ -1,6 +1,6 @@
 import type { Context } from '@lcode/context'
 import type { ModelSelection } from '@lcode/agent-default-model'
-import type { AssistantMessage, ModelMessage, SessionService } from '@lcode/session'
+import type { AssistantMessage, ModelMessage, SessionService, TokenUsage } from '@lcode/session'
 import { deriveRequestItems, deriveTurnMarkers, deriveVisibleSurfaceItems, isUserPrompt, type VisibleSurfaceItem } from '@lcode/session'
 import { buildRequestBody } from '@lcode/agent-loop'
 
@@ -11,8 +11,39 @@ export interface CompactionSummaryInput {
   readonly keepRecentTurns?: number | undefined
 }
 
-/** 手动压缩时由宿主提供的摘要器；不参与任何自动触发。 */
-export type CompactionSummarizer = (input: CompactionSummaryInput) => Promise<string> | string
+/**
+ * 摘要器的产出。
+ *
+ * 除了摘要文本，还带**摘要请求本身的真实用量**——有了它才能回答
+ * 「这次压缩花了多少 token、命中多少缓存」，字符数估不出来。
+ * 提供方不回传 usage 时 `usage` 省略，调用方照常压缩。
+ */
+export interface CompactionSummaryResult {
+  readonly summary: string
+  readonly usage?: TokenUsage | undefined
+  readonly provider?: string | undefined
+  readonly model?: string | undefined
+}
+
+/**
+ * 手动压缩时由宿主提供的摘要器；不参与任何自动触发。
+ *
+ * 允许直接返回字符串（只关心摘要文本的场景，如测试或外部注入的简单摘要器），
+ * 也允许返回结构化结果（带 usage / provider / model）。内部统一用
+ * `normalizeSummaryResult` 归一化，调用方不需要分支处理。
+ */
+export type CompactionSummarizer = (
+  input: CompactionSummaryInput,
+) => Promise<string | CompactionSummaryResult> | string | CompactionSummaryResult
+
+/**
+ * 把摘要器产出归一化成结构化结果。
+ *
+ * 返回字符串时视为「只有摘要、没有 usage」——压缩照常进行，只是统计里少一项。
+ */
+export function normalizeSummaryResult(value: string | CompactionSummaryResult): CompactionSummaryResult {
+  return typeof value === 'string' ? { summary: value } : value
+}
 
 /**
  * 模型摘要器：把"较早的历史前缀"压成一段给下一个请求继续用的摘要。
@@ -153,7 +184,7 @@ export interface ModelCompactionSummarizerOptions {
 }
 
 export function createModelCompactionSummarizer(options: ModelCompactionSummarizerOptions): CompactionSummarizer {
-  return async ({ session, keepRecentTurns }) => {
+  return async ({ sessionId, session, keepRecentTurns }) => {
     const selection = options.ctx.get('agentDefaultModel').get()
     if (selection === undefined) throw new Error('没有默认模型，无法执行上下文摘要')
 
@@ -172,32 +203,70 @@ export function createModelCompactionSummarizer(options: ModelCompactionSummariz
     const items = deriveVisibleSurfaceItems(session.events())
       .slice(0, plan.end)
       .filter((item) => allowed.has(item.sourceSeq))
-    const transcript = renderTranscript(items)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), SUMMARY_TIMEOUT_MS)
     options.signal?.addEventListener('abort', () => controller.abort(), { once: true })
     try {
       const prepared = await adapter.prepareCall(withSummaryParams(selection), { signal: controller.signal })
+      /*
+       * **回放原会话前缀，只为命中提供方缓存**（docs/09 §3.2.5）。
+       *
+       * 摘要请求把 system / tools / 历史消息按原样重新发一遍，只在末尾追加一条
+       * 压缩指令。这样它与会话的上一个请求共享同一个前缀，提供方的热前缀缓存
+       * 可以直接复用——实测（deepseek-flash）命中 92~93%。
+       *
+       * 反过来，任何一处「看起来等价」的改动都会让缓存归零（实测均为 0%）：
+       * - 换成摘要专用的 system prompt；
+       * - 传空工具列表（工具声明是请求头的一部分）；
+       * - 把历史重新渲染成一段 transcript 文本（不再是原始消息结构）。
+       *
+       * 所以这里刻意**不做**任何格式转换：直接取 `assemble()` 的 system 与 tools，
+       * 消息用 `item.message` 原对象。压缩指令放在末尾独立一条 user 消息里，
+       * 与引擎追加 volatile 段的做法一致。
+       */
+      /*
+       * **必须有 systemPrompt 服务**：它提供回放用的 system 与 tools。
+       *
+       * 生产装配里这是硬依赖——`runtime-profile.ts` 声明了 `provides: ['systemPrompt']`，
+       * 其它条目通过 `requires` 依赖它，缺了会在 `composeRuntimeProfile` 阶段就以
+       * `EC_COMPOSITION_MISSING` 失败。所以「装配成功但拿不到它」这种情况不存在，
+       * 真拿不到就说明装配坏了，应该直接暴露而不是静默降级。
+       *
+       * （早先这里有一条「回退到重新渲染 transcript」的分支，会把长消息截断到
+       * 2000 字符，摘要质量明显下降且用户无感。已删除。）
+       */
+      const assembled = await options.ctx.get('systemPrompt').assemble({ sessionId })
       const call = {
         ...prepared,
         request: {
           ...prepared.request,
           body: buildRequestBody(
-            SUMMARY_SYSTEM_PROMPT,
-            [{ role: 'user', content: [{ type: 'text', text: transcript }] }],
-            [],
+            assembled.system,
+            [
+              ...items.map((item) => item.message),
+              { role: 'user', content: [{ type: 'text', text: SUMMARY_SYSTEM_PROMPT }] },
+            ],
+            assembled.tools,
           ),
         },
       }
       let streamed = ''
       let finalText = ''
+      /* 摘要请求的真实用量：提供方在流末尾回传，用于记录成本与缓存命中 */
+      let usage: TokenUsage | undefined
       for await (const chunk of adapter.stream(call, controller.signal)) {
         if (chunk.type === 'text-delta') streamed += chunk.text
+        if (chunk.type === 'usage') usage = chunk.usage
         if (chunk.type === 'done') finalText = assistantText(chunk.message)
       }
       const summary = (finalText === '' ? streamed : finalText).trim()
       if (summary === '') throw new Error('摘要模型返回了空内容')
-      return summary
+      return {
+        summary,
+        ...(usage === undefined ? {} : { usage }),
+        provider: selection.provider,
+        model: selection.model,
+      }
     } finally {
       clearTimeout(timer)
     }
@@ -237,17 +306,45 @@ export function renderTranscript(items: readonly VisibleSurfaceItem[]): string {
   return `${joined.slice(0, head)}\n\n... [older transcript omitted] ...\n\n${joined.slice(-tail)}`
 }
 
+/*
+ * 压缩指令。
+ *
+ * ## 为什么是「固定结构 + 自由判断」
+ *
+ * Anthropic 的实测结论是「告诉模型记忆是用来干嘛的，别教它必须怎么用」——
+ * 把「只记失败经验」这类内容约束强加给强模型反而会掉分。但完全没有结构时，
+ * 摘要又容易漏掉技术细节。
+ *
+ * 折中：**规定输出结构（分哪几节），不规定内容取舍（哪些值得留）**。
+ * 结构只是格式，模型按节填写；某条信息重不重要留给它判断。
+ * 这与 DSH 的做法一致（它用八节模板 + 强约束保留标识符）。
+ *
+ * 两条硬规则不是微操，而是安全底线：
+ * - 不编造（记错比漏记更致命，会把后续会话全带进沟里）；
+ * - 已有检查点要合并而非叠加（否则多轮压缩后摘要逐层稀释）。
+ */
 const SUMMARY_SYSTEM_PROMPT = [
-  '你是 Lcode 的上下文压缩器。把给定的历史对话压缩成一段供同一个编码代理继续工作的摘要。',
+  'You are a compaction engine for this AI coding assistant. Condense the conversation above into a structured checkpoint that lets another model resume the work with no loss of essential context.',
   '',
-  '必须保留：',
-  '- 用户的目标、约束和明确要求；',
-  '- 已完成的改动（文件路径、关键函数/接口名）与验证结果；',
-  '- 重要决策及原因；',
-  '- 尚未完成的事项与下一步。',
+  'Use terse bullets. Keep the sections below in order; write "(none)" for an empty section — never drop a section.',
   '',
-  '不要编造未发生的事实；不要保留寒暄和重复内容。用简洁的 Markdown 条目输出，',
-  '不超过 1200 个汉字。只输出摘要本身，不要加前言。',
+  '## 用户目标与约束',
+  '## 技术概念与约定',
+  '## 涉及的文件与代码',
+  '## 错误与修复',
+  '## 未完成的工作',
+  '## 当前进展',
+  '## 下一步',
+  '## 关键上下文',
+  '',
+  'Rules:',
+  '- Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures and syntax fragments.',
+  '- 用与对话一致的语言书写（对话是中文就用中文）。',
+  '- Capture user feedback and explicit instructions faithfully, especially corrections.',
+  '- Do NOT invent anything that did not happen. If a detail is uncertain, mark it as 未确认 rather than guessing.',
+  '- If the conversation already contains a <compacted-summary> block, it is a PRIOR checkpoint. Do not copy it forward verbatim: preserve still-true facts, drop stale ones, and merge newer information into a single consolidated summary under the same structure.',
+  '- Do NOT mention this summarization request or that the context was compacted.',
+  '- Output only the checkpoint text: do not call any tool or take any other action.',
 ].join('\n')
 
 function messageChars(message: ModelMessage): number {
