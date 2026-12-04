@@ -629,13 +629,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', listener)
   }, [])
 
-  const isSettings = pathname.startsWith('/settings')
-
   return (
     <div className="shell">
       <div className="menubar" ref={barRef}>
         {/* 侧栏收起/展开（WorkBuddy 排版：左上角第一个位置是面板开关，其后紧跟菜单） */}
-        {!isSettings && (
+        {(
           <button className="mtoggle" title={t('收起/显示左侧栏')} aria-label={t('收起/显示左侧栏')} onClick={toggleSide}>
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
               <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
@@ -682,7 +680,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="msp" />
       </div>
       <div className="body">
-        {!isSettings && sideOpen && (
+        {sideOpen && (
           <>
           <aside className="side" style={{ width: leftPanel.width }}>
             <div className="side-head">

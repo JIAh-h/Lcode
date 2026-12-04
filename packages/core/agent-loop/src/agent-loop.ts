@@ -117,6 +117,24 @@ declare module '@lcode/context' {
       tool: { readonly callId: string; readonly name: string }
       message: ToolResultMessage
     }
+    /**
+     * 疑似打转（步数失控 / 同一调用重复 / 连续失败）。
+     *
+     * **只报告、不阻断**：引擎发事件，装配层据此写诊断日志。
+     * 自动干预的代价（误判打断正常长任务）大于晚一点发现。
+     */
+    'agent/loop-suspected': {
+      agentId: string
+      sessionId: string
+      turn: number
+      kind: 'repeated-call' | 'stale-result' | 'consecutive-failures'
+      /** notice 只记录；steer 已注入提醒；halt 已终止本轮 */
+      severity: 'notice' | 'steer' | 'halt'
+      /** 重复 / 失败发生的次数 */
+      count: number
+      detail: string
+      tool?: string | undefined
+    }
   }
   /** ctx key（文档 20 §5.6）：单数 = 一个引擎 */
   interface Services {

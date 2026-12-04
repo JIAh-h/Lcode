@@ -12,6 +12,7 @@ import type { LlmAdapter, PreparedCall } from "@lcode/llm";
 import type { ModelSelection } from "@lcode/agent-default-model";
 import type { SessionRole, SessionService } from "@lcode/session";
 import { deriveRequestItems } from "@lcode/session";
+import { diagnoseLoop } from "./loop-diagnosis.ts";
 import type {
   AssistantMessage,
   ContentBlock,
@@ -149,6 +150,13 @@ export class TurnEngine {
   private controller: AbortController | null = null;
   /** 当前步骤的插话中断信号；`interrupt` 模式的 steer 会 abort 它 */
   private activeStepAbort: AbortController | null = null;
+  /**
+   * 触发自动终止的原因（停滞检测）。
+   *
+   * 与用户主动取消区分开：两者都走 `cancel()`，但用户需要知道这次是"我取消的"
+   * 还是"系统认为卡住了"。写进 `turn/end` 的说明里。
+   */
+  private pendingHaltReason: string | null = null;
   /** 当前在跑的轮的收尾通知 */
   private inflight: Promise<TurnEndReason> | null = null;
   /**
@@ -281,6 +289,62 @@ export class TurnEngine {
     this.settleItem(item);
     void this.deps.ctx.emit("agent/inbox", { agentId: this.inner.id, kind: "steer" });
     return true;
+  }
+
+  /**
+   * 跑一次停滞判据，并按严重度采取动作。
+   *
+   * ## 三档递进（不是直接终止）
+   *
+   * `notice` → 只发事件（装配层写日志）。
+   * `steer`  → 往队列里塞一条提醒，在**下一步边界**生效——模型看到后往往自己换策略。
+   * `halt`   → 置取消原因，主循环在步边界退出。
+   *
+   * 中间那档是关键：直接终止的代价太大（误判会砍掉正常长任务），
+   * 而提醒只是"多给一次机会"，既不中断也不放任。
+   *
+   * 判据只认**停滞**（重复调用 / 相同结果 / 连续失败），不认步数——
+   * 大重构天然需要很多步，步数多不等于卡住。
+   */
+  private handleLoopDiagnosis(session: SessionService, turn: number): void {
+    try {
+      const diagnosis = diagnoseLoop(session.events());
+      if (diagnosis === undefined) return;
+
+      void this.deps.ctx.emit("agent/loop-suspected", {
+        agentId: this.inner.id,
+        sessionId: this.inner.sessionId,
+        ...diagnosis,
+        /* 判据算出的轮次可能与调度参数不同（步边界时序），以调度参数为准 */
+        turn,
+      });
+
+      if (diagnosis.severity === "steer") {
+        /*
+         * 注入提醒。用 steer 队列而不是直接 append：它由主循环在**步边界**
+         * 统一落盘，不会与正在进行的步产生交错写入。
+         *
+         * 文案刻意不命令式（"请换个方法"而不是"停止"）：这类提醒是提示，
+         * 不是硬约束，模型可以判断自己其实没卡住而忽略它。
+         */
+        this.steerQueue.push({
+          kind: "text",
+          text:
+            `[系统提醒] 你最近 ${diagnosis.count} 次操作出现了停滞（${diagnosis.detail}）。` +
+            "如果当前方法没有推进任务，请换一种思路（例如换个工具、调整参数、或先读取更多上下文）；" +
+            "如果这是有意的重复操作，可以忽略本提醒并继续。",
+        });
+      } else if (diagnosis.severity === "halt") {
+        /*
+         * 终止本轮：设取消原因，主循环在下一次步边界检查 signal 时退出。
+         * 这是"暂停"而不是"失败"——会话状态完整保留，用户可以继续对话。
+         */
+        this.pendingHaltReason = `检测到停滞：${diagnosis.detail}`;
+        void this.cancel("max-steps");
+      }
+    } catch {
+      // 判据出错不影响执行
+    }
   }
 
   private findQueued(queueId: string): QueueItem | undefined {
@@ -590,6 +654,7 @@ export class TurnEngine {
             // 失败的那一步也要闭合，日志里才不会留下一个没有终点的 step
             if (stepOpened) {
               session.append({ type: "step/end", data: { turn, step } });
+        this.handleLoopDiagnosis(session, turn);
               stepOpened = false;
             }
             step += 1;
@@ -788,17 +853,23 @@ export class TurnEngine {
     try {
       // 取消收尾：闭合打开的步，再闭合轮（带血缘，A2）
       if (stepOpened) session.append({ type: "step/end", data: { turn, step } });
+      /*
+       * 自动终止（停滞检测）要让人看得出原因：`reason` 仍是 `max-steps`，
+       * 但把具体判据写进事件，否则用户只看到"被取消了"，不知道是系统判定卡住。
+       */
+      const haltNote = this.pendingHaltReason;
+      this.pendingHaltReason = null;
       const end = reason === "cancelled"
         ? session.append({
           type: "turn/end",
-          data: { turn, reason },
+          data: { turn, reason, ...(haltNote === null ? {} : { detail: haltNote }) },
           sourceEventSeqs: [turnStart.seq],
         })
         : session.append({ type: "turn/end", data: { turn, reason } });
       endSeq = end.seq;
     } catch (error) {
       // 会话已关闭：轮终态没地方写。这不是执行失败，不该再往上抛。
-      console.error("[lcode] 会话已关闭，本轮终态未能写入：", error);
+      // 会话已关闭：终态没地方写，静默（调用方拿不到 endSeq 会自行处理）
     }
     if (endSeq === undefined) return reason;
     await this.deps.ctx.emit('agent/turn-ended', {

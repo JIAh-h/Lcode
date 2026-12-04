@@ -11,6 +11,7 @@ import { toast } from './toast.ts'
 import { ToolCard, type ToolCardCall, type ToolCardResult } from './ToolCard.tsx'
 import { ApprovalCard, type ApprovalDecision } from './ApprovalCard.tsx'
 import { EditedFilesCard, type EditedFile, type EditedFileHunk } from './EditedFilesCard.tsx'
+import { TurnNavigator, type TurnAnchor } from './TurnNavigator.tsx'
 import { ComposerBar, type Attachment, type ComposerSendInput, type ImageAttachment } from './ComposerBar.tsx'
 
 /**
@@ -1007,6 +1008,140 @@ export function SessionStream({
   }, [timeline])
   const hiddenCount = Math.max(0, blocks.length - visibleLimit)
   const visibleBlocks = hiddenCount === 0 ? blocks : blocks.slice(hiddenCount)
+
+  /*
+   * 轮次定位条的数据源：每一轮的**用户提问**压成一个刻度。
+   *
+   * 只取用户提问而不是整轮内容：定位条回答的是"我想回到哪句话"，用提问原文
+   * 做预览最直观（模型的回答往往很长，取前 160 字反而看不出是哪一轮）。
+   */
+  const turnAnchors: TurnAnchor[] = useMemo(
+    () => visibleBlocks
+      .filter((block) => block.user !== null)
+      .map((block) => ({
+        key: block.user!.seq,
+        // block.user 的类型是事件并集；能进 blocks 的 user 一定是 'user/message'
+        text: blocksToText((block.user!.data as { readonly content: readonly ContentBlock[] }).content) || t('（空提问）'),
+      })),
+    [visibleBlocks],
+  )
+
+  /*
+   * 当前可见轮：取**最靠上的可见轮**。
+   *
+   * 用 IntersectionObserver 而不是监听 scroll + 读 offsetTop：后者每次滚动都要做
+   * 一次布局读取，长会话下会掉帧。观察器只在轮次进出视口时回调。
+   */
+  const [activeTurnKey, setActiveTurnKey] = useState<number | null>(null)
+  useEffect(() => {
+    const host = scrollerRef.current
+    if (host === null) return
+
+    /*
+     * **动态找真正在滚动的那个祖先元素，别猜。**
+     *
+     * DOM 是 `.mid` > `.stream`(overflow:auto) > `.col` > `.sessionstream`
+     * (flex:1, overflow-y:auto)。两层都写了 overflow，实际哪一层产生滚动取决于
+     * 父级有没有高度约束——写死任何一层都可能选错。
+     *
+     * 踩过的坑：一度拿 `.sessionstream` 当参照系，但它的高度被内容撑开，
+     * `clientHeight` 等于**整段会话高度**而不是视口高度 → `top + clientHeight/3`
+     * 算到屏幕外 → 没有节点越过阈值 → 永远回落到第一条高亮（正是看到的现象）。
+     *
+     * 判据：`scrollHeight > clientHeight` 且 `overflow-y` 为 auto/scroll。
+     */
+    const scrollingAncestor = (): HTMLElement | null => {
+      let node: HTMLElement | null = host
+      while (node !== null) {
+        const overflowY = getComputedStyle(node).overflowY
+        const scrollable = overflowY === 'auto' || overflowY === 'scroll'
+        if (scrollable && node.scrollHeight > node.clientHeight + 1) return node
+        node = node.parentElement
+      }
+      return null
+    }
+
+    let frame = 0
+    const compute = (): void => {
+      frame = 0
+      const nodes = Array.from(host.querySelectorAll<HTMLElement>('[data-turn-key]'))
+      if (nodes.length === 0) return
+      /*
+       * 参照系 = 真正的滚动视口。拿不到时退回 host（至少在内容比视口短时是对的）。
+       */
+      /*
+       * 三级兜底：真正滚动的祖先 → 自身 → 窗口视口。
+       *
+       * 前两者在"内容还没长到超出视口"时都可能 miss（那时确实不需要高亮移动，
+       * 回落到第一条是合理的）；但会话很长时必须有确定的参照系，否则阈值会算到
+       * 屏幕外、高亮卡死。窗口视口作为最终兜底永远可用。
+       */
+      const found = scrollingAncestor()
+      const viewportTop = found !== null
+        ? found.getBoundingClientRect().top
+        : 0
+      const viewportHeight = found !== null ? found.clientHeight : window.innerHeight
+      /*
+       * 阈值取视口高度的 1/3：提问越过上沿 1/3 处才算"进入这一轮"，
+       * 避免刚露出标题就切换、导致高亮来回跳。
+       */
+      const threshold = viewportTop + viewportHeight / 3
+      let current: number | null = null
+      for (const node of nodes) {
+        const key = Number(node.dataset['turnKey'])
+        if (!Number.isFinite(key)) continue
+        if (node.getBoundingClientRect().top <= threshold) current = key
+      }
+      const fallback = Number(nodes[0]?.dataset['turnKey'] ?? Number.NaN)
+      setActiveTurnKey(current ?? (Number.isFinite(fallback) ? fallback : null))
+      if ((globalThis as { __turnNavDebug?: boolean }).__turnNavDebug === true) {
+        console.debug('[turnnav]', {
+          viewport: found?.className ?? '(window)',
+          viewportTop,
+          viewportH: viewportHeight,
+          threshold,
+          current,
+          turnCount: nodes.length,
+          firstNodeTop: nodes[0]?.getBoundingClientRect().top,
+          lastNodeTop: nodes[nodes.length - 1]?.getBoundingClientRect().top,
+        })
+      }
+    }
+    const schedule = (): void => {
+      if (frame !== 0) return
+      frame = requestAnimationFrame(compute)
+    }
+
+    compute()
+    /*
+     * 监听挂在真正的滚动元素上；同时保留 host 与 window 的兜底——
+     * 布局变化（换会话、加载更早）后滚动元素可能变化，下一次 compute 会重新解析。
+     */
+    const inner = host
+    const outer = scrollingAncestor()
+    inner.addEventListener('scroll', schedule, { passive: true })
+    if (outer !== null && outer !== inner) outer.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
+    return () => {
+      if (frame !== 0) cancelAnimationFrame(frame)
+      inner.removeEventListener('scroll', schedule)
+      if (outer !== null && outer !== inner) outer.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+    }
+  }, [visibleBlocks])
+
+  /** 跳到某一轮：滚到那条消息，用 'start' 对齐让提问落在视口上沿 */
+  const jumpToTurn = useCallback((key: number) => {
+    const root = scrollerRef.current
+    if (root === null) return
+    const target = root.querySelector<HTMLElement>(`[data-turn-key="${key}"]`)
+    if (target === null) return
+    // 跳转是明确的"离开当前位置"意图：先解除自动贴底，否则下一个 chunk 会把用户拽回底部
+    stickRef.current = false
+    showJumpRef.current = true
+    setShowJump(true)
+    target.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }, [])
   const lastUserSeq = useMemo(() => {
     for (let index = blocks.length - 1; index >= 0; index -= 1) {
       const user = blocks[index]?.user
@@ -1370,6 +1505,13 @@ export function SessionStream({
       className="sessionstream"
       ref={scrollerRef}
     >
+      {/*
+        * 轮次定位条：贴在滚动容器右侧。
+        *
+        * 放在 scroller **内部**而不是外面，才能用 position: sticky 跟随滚动；
+        * 放到外面就要自己算滚动偏移，长会话下容易与真实滚动位置脱节。
+        */}
+      <TurnNavigator anchors={turnAnchors} activeKey={activeTurnKey} onJump={jumpToTurn} />
       {hiddenCount > 0 && (
         <button
           type="button"
@@ -1501,7 +1643,7 @@ export function SessionStream({
         })
         const open = openBlocks[block.key] ?? blockRunning
         return (
-          <div className="turn" key={block.key}>
+          <div className="turn" key={block.key} data-turn-key={block.user?.seq}>
             {block.user !== null ? renderMessage(block.user) : null}
             {!editingTurn && process.length > 0 && (
               <button

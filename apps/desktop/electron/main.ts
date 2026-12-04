@@ -31,6 +31,7 @@ import {
 import type { ParsedGitFile } from "@lcode/lcode-desktop";
 import type { AgentRuntime, CodeIndexService, DesktopModelFeature, DesktopServices, LspServerDef, McpServerConfig } from "@lcode/lcode-desktop";
 import { createApprovalService } from "@lcode/approval";
+import { initLogger, log } from "./logger.ts";
 import { createWebFetcher } from "@lcode/web-fetch";
 import {
   createTavilySearchBackend,
@@ -131,7 +132,7 @@ function saveCloseDecision(decision: CloseDecision): void {
   try {
     writeFileSync(closePrefFile(), JSON.stringify({ decision }), "utf8");
   } catch (error) {
-    console.error("[lcode] 保存关闭偏好失败：", error);
+    log.error("window", "保存关闭偏好失败", error);
   }
 }
 
@@ -214,7 +215,7 @@ function askCloseDecision(win: BrowserWindow): Promise<"cancel" | CloseDecision>
       closeAnswer = null;
       closeAcked = false;
       win.off("unresponsive", onUnresponsive);
-      console.warn("[lcode] 渲染层未确认关闭，回落原生对话框");
+      log.warn("window", "渲染层未确认关闭，回落原生对话框");
       void nativeCloseDecision(win).then(resolve);
     };
     const onUnresponsive = (): void => fallbackToNative();
@@ -302,24 +303,30 @@ function createMainWindow(): BrowserWindow {
    */
   if (process.env.NODE_ENV === "development" || process.env.VITE_DEV_SERVER_URL) {
     win.webContents.on("did-fail-load", (_event, code, description, url) => {
-      console.error(`[renderer] 加载失败 ${code} ${description} ${url}`);
+      log.error("renderer", `加载失败 ${code} ${description} ${url}`);
     });
     win.webContents.on("render-process-gone", (_event, details) => {
-      console.error(`[renderer] 渲染进程退出：${details.reason} (exitCode=${details.exitCode})`);
+      log.error("renderer", `渲染进程退出：${details.reason}`, { exitCode: details.exitCode });
     });
     win.webContents.on("console-message", (_event, level, message, line, sourceId) => {
-      // level: 0=verbose 1=info 2=warning 3=error
+      /*
+       * level: 0=verbose 1=info 2=warning 3=error
+       *
+       * **按级别分流**：之前一律写 error，导致 Electron 的安全提示、React Router 的
+       * 弃用警告都被记成错误——真正的问题会被这些噪音淹掉。
+       */
       if (level < 2) return;
-      const tag = level === 3 ? "error" : "warn";
-      console.error(`[renderer:${tag}] ${message} (${sourceId}:${line})`);
+      const detail = { sourceId, line };
+      if (level === 3) log.error("renderer", message, detail);
+      else log.warn("renderer", message, detail);
     });
     win.webContents.on("did-finish-load", () => {
       void win.webContents
         .executeJavaScript(
           'JSON.stringify({ rootChildren: document.getElementById("root")?.childElementCount ?? -1, bodyLen: document.body.innerHTML.length })',
         )
-        .then((state: string) => console.log(`[renderer] 已加载 ${state}`))
-        .catch((error: unknown) => console.error("[renderer] 读取 DOM 失败", error));
+        .then((state: string) => log.info("renderer", `已加载 ${state}`))
+        .catch((error: unknown) => log.error("renderer", "读取 DOM 失败", error));
     });
   }
 
@@ -427,7 +434,7 @@ ipcMain.handle("app:set-overlay-theme", (_event, theme: unknown) => {
     win?.setTitleBarOverlay(overlay);
   } catch (error) {
     // 非 overlay 模式（如 Linux）不支持：主题照切，按钮配色保持原生
-    console.warn("[overlay] setTitleBarOverlay 不可用:", error instanceof Error ? error.message : error);
+    log.warn("window", "setTitleBarOverlay 不可用", error instanceof Error ? error.message : error);
   }
   return "ok";
 });
@@ -1197,7 +1204,7 @@ function readFsWorkerSource(): string | undefined {
       // 继续找下一个候选
     }
   }
-  console.warn("[lcode] 未找到 fs-worker.cjs，工作区文件工具将不使用 OS 沙箱 worker");
+  log.warn("fs", "未找到 fs-worker.cjs，工作区文件工具将不使用 OS 沙箱 worker");
   return undefined;
 }
 
@@ -1374,7 +1381,7 @@ async function agentRuntime(): Promise<AgentRuntime> {
     // 随包分发的技能至少要有一份在用户目录；失败不阻塞启动（技能目录仍可从内置根读取）
     seedBuiltinSkills({ home: runtime.services.home, sourceDir: join(__dirname, "skills") });
   } catch (error) {
-    console.error("[lcode] 内置技能初始化失败：", error);
+    log.error("skills", "内置技能初始化失败", error);
   }
   return runtime;
 }
@@ -1820,7 +1827,7 @@ function registerPluginAssetProtocol(): void {
       const target = resolve(root, assetPath);
       const within = relative(root, target);
       if (within.startsWith('..') || isAbsolute(within)) {
-        console.warn(`[lcode] 拒绝插件资源越界访问：${pluginId} → ${assetPath}`);
+        log.warn("plugin-asset", `拒绝越界访问：${pluginId} → ${assetPath}`);
         return new Response(null, { status: 403 });
       }
 
@@ -1828,7 +1835,7 @@ function registerPluginAssetProtocol(): void {
       const ext = extname(target).toLowerCase();
       const mime = PLUGIN_ASSET_EXTENSIONS[ext];
       if (mime === undefined) {
-        console.warn(`[lcode] 拒绝插件资源类型：${ext}（${pluginId} → ${assetPath}）`);
+        log.warn("plugin-asset", `拒绝资源类型：${ext}`, { pluginId, assetPath });
         return new Response(null, { status: 403 });
       }
 
@@ -1857,7 +1864,7 @@ function registerPluginAssetProtocol(): void {
         },
       });
     } catch (error) {
-      console.warn(`[lcode] 插件资源读取失败：${String(error)}`);
+      log.warn("plugin-asset", "资源读取失败", String(error));
       return new Response(null, { status: 404 });
     }
   });
@@ -1918,7 +1925,7 @@ ipcMain.handle('lcode:plugins.clientReport', (_event, input: unknown) => {
   const record = (input ?? {}) as { loaded?: unknown; slots?: unknown };
   const loaded = Array.isArray(record.loaded) ? record.loaded : [];
   if (loaded.length === 0) {
-    console.warn('[lcode] 渲染层没有加载任何 client 插件');
+    log.warn("plugins", "渲染层没有加载任何 client 插件");
     return { ok: true };
   }
   console.info(`[lcode] 渲染层已加载 ${loaded.length} 个 client 插件：${loaded.map(String).join(', ')}`);
@@ -1964,7 +1971,7 @@ function readPluginConfig(installPath: string): Record<string, unknown> {
       ? (value as Record<string, unknown>)
       : {};
   } catch (error) {
-    console.warn(`[lcode] 插件配置读取失败（${installPath}）：${String(error)}`);
+    log.warn("plugins", "插件配置读取失败", { installPath, error: String(error) });
     return {};
   }
 }
@@ -2005,7 +2012,7 @@ ipcMain.handle('lcode:plugins.clientBundles', async () => {
     try {
       const info = statSync(file);
       if (!info.isFile() || info.size > CLIENT_BUNDLE_MAX_BYTES) {
-        console.warn(`[lcode] 跳过 ${entry.id} 的 client 入口（不是文件或超过 ${CLIENT_BUNDLE_MAX_BYTES} 字节）：${file}`);
+        log.warn("plugins", "跳过 client 入口", { plugin: entry.id, file });
         continue;
       }
       bundles.push({
@@ -2020,7 +2027,7 @@ ipcMain.handle('lcode:plugins.clientBundles', async () => {
       });
     } catch (error) {
       // 入口缺失/读不了：跳过这个插件的 UI 部分，不影响它的 host 能力
-      console.warn(`[lcode] 读取 ${entry.id} 的 client 入口失败：${String(error)}`);
+      log.warn("plugins", "读取 client 入口失败", { plugin: entry.id, error: String(error) });
     }
   }
   return bundles;
@@ -3942,7 +3949,70 @@ function parseSetDefaultInput(input: unknown): {
  */
 declarePluginAssetScheme();
 
+/*
+ * **全局异常兜底**：把未捕获异常与未处理 rejection 写进诊断日志。
+ *
+ * 没有这一层时，主进程里逃逸到事件循环外层的异常会直接让进程静默退出——
+ * 用户看到"应用突然没了"，我们连一行现场都没有。这里只记录、不改变行为
+ * （不吞异常、不阻止退出），保证排障信息落盘。
+ */
+process.on('uncaughtException', (error) => {
+  log.error('uncaught', '未捕获异常', error);
+});
+process.on('unhandledRejection', (reason) => {
+  log.error('uncaught', '未处理的 Promise rejection', reason);
+});
+
+/*
+ * 订阅 agent 的打转诊断事件，写进诊断日志。
+ *
+ * 引擎侧只发事件（不阻断执行）；这里负责落盘。分开了职责，也避免引擎依赖日志实现。
+ */
+Promise.resolve().then(async () => {
+  try {
+    const rt = await agentRuntime();
+    rt.ctx.on("agent/loop-suspected", (payload) => {
+      const data = payload as {
+        readonly kind: string;
+        readonly severity: "notice" | "steer" | "halt";
+        readonly count: number;
+        readonly detail: string;
+        readonly turn: number;
+        readonly sessionId: string;
+        readonly tool?: string;
+      };
+      /*
+       * **按严重度分流日志级别**：
+       * - notice：只是观察，用 info，避免刷屏时把真错误挤掉
+       * - steer：已经注入提醒，用 warn
+       * - halt：本轮已被终止，用 error（这是真正需要人工介入的情况）
+       */
+      const write = data.severity === "halt" ? log.error : data.severity === "steer" ? log.warn : log.info;
+      write("agent-loop", `${data.severity === "halt" ? "已终止本轮" : "疑似停滞"}：${data.detail}`, {
+        kind: data.kind,
+        severity: data.severity,
+        count: data.count,
+        turn: data.turn,
+        sessionId: data.sessionId,
+        ...(data.tool === undefined ? {} : { tool: data.tool }),
+      });
+    });
+  } catch {
+    // runtime 还没起来：诊断订阅失败不影响启动
+  }
+});
+
 app.whenReady().then(() => {
+  log.info('app', '主进程启动', { version: app.getVersion(), electron: process.versions['electron'] });
+  /*
+   * 先起诊断日志，再做任何事：后面所有启动步骤（模型装配、内置技能、插件）
+   * 都可能失败，没有日志就没有现场。home 解析失败也不阻断启动（日志器内部兜底）。
+   */
+  try {
+    initLogger();
+  } catch {
+    // 拿不到 home（极少见）：退回纯 console，不阻断启动
+  }
   /*
    * 插件资源协议：`lcode-plugin://<plugin-id>/<相对路径>`（docs/30 §9.7）。
    *
@@ -3965,7 +4035,7 @@ app.whenReady().then(() => {
   startTrashPruner();
   // 装配失败不该让窗口起不来：模型页会显示不可用，而不是整个应用打不开
   void models().catch((err: unknown) => {
-    console.error("[lcode] 模型装配失败：", err);
+    log.error("model", "装配失败", err);
   });
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
@@ -4006,16 +4076,17 @@ function startTrashPruner(): void {
       .then(async (rt) => {
         const result = await rt.sessions.prune({ trash: true, cache: false });
         if (result.trash.removed > 0) {
-          console.log(
-            `[lcode] 回收站清理：移除 ${result.trash.removed} 项，释放 ${result.trash.freedBytes} 字节`,
-          );
+          log.info("trash", "回收站清理完成", {
+            removed: result.trash.removed,
+            freedBytes: result.trash.freedBytes,
+          });
           // 过期回收站条目可能独占某些附件；删完再按剩余引用清理一次
           setTimeout(() => gcSessionAttachments(rt.services.home), 0);
         }
       })
       .catch((error: unknown) => {
         // 清理失败不能影响应用使用；下次周期还会再试
-        console.error("[lcode] 回收站清理失败：", error);
+        log.error("trash", "回收站清理失败", error);
       });
   };
   trashPruneFirst = setTimeout(sweep, TRASH_PRUNE_FIRST_MS);
@@ -4038,7 +4109,7 @@ app.on('before-quit', (event) => {
   event.preventDefault();
   runtimeDisposing = true;
   void runtime.dispose().catch((error: unknown) => {
-    console.error('[lcode] 退出时释放 runtime 失败：', error);
+    log.error("shutdown", "释放 runtime 失败", error);
   }).finally(() => {
     runtime = null;
     app.exit(0);

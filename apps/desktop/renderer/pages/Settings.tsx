@@ -3984,10 +3984,25 @@ export function SettingsPage() {
     if (sec) setCur(sec)
   }, [location.state])
 
-  const back = () => {
+  /*
+   * 关闭设置弹窗。
+   *
+   * 用 navigate(-1) 而不是 hard reload：设置是从工作台弹出来的，关掉要回到原来的
+   * 位置（当前会话）。历史为空时（直接打开 /settings 的深链）退回首页。
+   */
+  const close = () => {
     if (window.history.length > 1) navigate(-1)
     else navigate('/')
   }
+
+  /* Esc 关闭：弹窗交互的基本预期，不用非得去找关闭按钮 */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const q = query.trim().toLowerCase()
   /* 搜索同时匹配中文原文与当前语言的译文，两种语言下都能搜到 */
@@ -4022,30 +4037,42 @@ export function SettingsPage() {
     }
   })
 
+  /*
+   * **设置是浮层弹窗，不占满整个应用界面。**
+   *
+   * 之前它是全屏路由页：主侧栏被隐藏、内容栏 max-width 只有 680px，在 1920 宽的
+   * 屏幕上右侧空掉一大片。改成居中浮层后背景仍是当前工作台，语义变成"设置盖在
+   * 当前任务之上"，而不是"离开了应用"。
+   *
+   * 尺寸：1100×760 在 1080p 上四周仍露出背景；窄屏用 min() 自适应不溢出视口。
+   */
   return (
-    <div className="setwrap">
-      {/*
-        * 侧栏宽度与会话区保持一致（`lcode.layout.leftWidth`）。
-        *
-        * 之前这里是 CSS 里写死的 220px，而会话区 .side 是 250px 且可拖拽——
-        * 在两个页面间切换时内容会横向抖 30px（实测观感很差）。
-        * 读同一个键，用户拖过分隔条后两边一起变。
-        */}
-      <nav className="setnav" style={{ width: readLeftWidth() }}>
-        <button className="setback" onClick={back}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-            <path d="M10 3 5 8l5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          {t('返回工作台')}
-        </button>
-        <TextInput className="setsearch" placeholder={t('搜索设置…')} value={query} onChange={setQuery} />
-        {navNodes}
-      </nav>
-      <main className="setmain">
-        <div className="setcol">
-          <SectionBody id={cur} />
-        </div>
-      </main>
+    <div
+      className="setmodal-mask"
+      onClick={(event) => {
+        // 只有点到遮罩本身才关闭；点弹窗内部（含冒泡上来的点击）不关
+        if (event.target === event.currentTarget) close()
+      }}
+    >
+      <div className="setmodal" role="dialog" aria-modal="true" aria-label={t('设置')}>
+        <nav className="setnav" style={{ width: readLeftWidth() }}>
+          <div className="setnav-head">
+            <span className="setnav-title">{t('设置')}</span>
+            <button className="setclose" onClick={close} title={t('关闭（Esc）')} aria-label={t('关闭')}>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+          <TextInput className="setsearch" placeholder={t('搜索设置…')} value={query} onChange={setQuery} />
+          {navNodes}
+        </nav>
+        <main className="setmain">
+          <div className="setcol">
+            <SectionBody id={cur} />
+          </div>
+        </main>
+      </div>
     </div>
   )
 }

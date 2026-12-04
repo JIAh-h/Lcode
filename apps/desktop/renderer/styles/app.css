@@ -714,6 +714,80 @@ body.noside .side { display: none; }
 .cmcompact:disabled, .cmcompact:disabled:hover { cursor: not-allowed; opacity: 1; }
 
 /* ── 设置（Codex 布局：左面包栏 + 右内容区） ── */
+/*
+ * 设置弹窗（浮层）。
+ *
+ * 替代原来的全屏路由页：全屏时内容栏 max-width 680px 在 1920 屏幕上右侧大片空白，
+ * 视觉上也不像"设置盖在当前任务之上"。浮层保留背景，尺寸固定，四周露出工作台。
+ *
+ * 遮罩用 backdrop-filter 而不只是半透明色：背景被虚化后，弹窗边界更清楚，
+ * 同时仍能看出"我还在原来的会话里"。
+ */
+.setmodal-mask {
+  position: fixed;
+  /*
+   * **从标题栏下方开始，不要盖住右上角的窗口按钮。**
+   *
+   * 窗口用的是 `titleBarStyle: 'hidden'` + `titleBarOverlay`：最小化/最大化/关闭
+   * 是 **Windows 原生绘制**的，固定贴在标题栏高度（38px）的右上角。遮罩用
+   * `inset: 0` 会连那块一起罩住，看起来像是把系统按钮挡住了。
+   *
+   * 桌面应用的惯例也是：弹窗遮罩盖内容区，不盖标题栏——用户任何时候都该能
+   * 最小化或关闭窗口。
+   */
+  inset: 38px 0 0 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(16, 16, 20, 0.42);
+  backdrop-filter: blur(3px);
+}
+.setmodal {
+  width: min(1100px, 100%);
+  /*
+   * 高度按「视口减去标题栏与上下留白」算：遮罩已经从 38px 开始，
+   * 100% 指的是遮罩内容盒的高度，但外层还有 24px padding，直接 100% 会顶到边。
+   */
+  height: min(760px, 100%);
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r4);
+  box-shadow: var(--sh-modal);
+}
+/* 弹窗里的导航不再需要"返回工作台"，改成标题 + 关闭按钮 */
+.setnav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px var(--s4);
+}
+.setnav-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.setclose {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  border-radius: var(--r2);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.setclose:hover {
+  background: var(--bg-inset);
+  color: var(--text-primary);
+}
+/* 旧的全屏布局保留给可能的深链兜底，但不再作为主形态 */
 .setwrap { flex: 1; display: flex; min-height: 0; width: 100%; }
 /* 宽度由组件内联设置（与会话区共用 lcode.layout.leftWidth），这里不再写死 */
 .setnav { flex: none; border-right: 1px solid var(--border-subtle); background: var(--bg-panel); padding: var(--s5) var(--s3); overflow: auto; display: flex; flex-direction: column; }
@@ -999,7 +1073,135 @@ body.noside .side { display: none; }
 /* ── 真实会话流（components/SessionStream.tsx，T5.4） ──
    取代了此前那张写死的"最终总结卡"。刻意做得朴素：它现在显示的是**真实消息**，
    而消息的富渲染（工具卡片 / 过程流折叠）属于批次⑤ 接入工具之后的事。 */
-.sessionstream { flex: 1; overflow-y: auto; padding: 8px 0 24px; display: flex; flex-direction: column; gap: 24px; }
+/*
+ * 轮次定位条（对齐 DSH 的 TurnNavigator）。
+ *
+ * 竖排在滚动容器右侧，每轮一个刻度。点击跳到该轮提问。
+ *
+ * 几个刻意的选择：
+ * - **固定 10px 间距**：刻度表示"有多少轮"，不该随内容长短变形；
+ * - **sticky 贴右侧**：挂在滚动容器内，随内容区滚动而不是随整窗；
+ * - **半透明底 + backdrop-filter**：压在壁纸上仍可读，且不遮住正文；
+ * - 轮次少于 2 时组件不渲染（单轮会话不需要定位条）。
+ */
+/*
+ * 用绝对定位而不是 sticky + 负 margin：`.sessionstream` 是 flex 容器，
+ * 定位条作为 flex 子项会占一行、把正文推歪。绝对定位让它完全脱离文档流，
+ * 贴着右侧悬浮；父容器已有 position: relative（见下条规则）。
+ */
+.turnnav {
+  /*
+   * `fixed` 而不是 `absolute` 或 `sticky`。
+   *
+   * 定位条渲染在滚动容器**内部**（这样它能读到轮次 DOM），但用 absolute 会跟着
+   * 内容一起滚走、用 sticky 会作为 flex 子项占一行把正文推歪。fixed 相对视口
+   * 定位，完全脱离文档流——代价是要自己避开底部输入区，所以 `top` 用
+   * `calc(50% - 40px)` 微微上移，落在内容垂直中线的偏上位置。
+   */
+  position: fixed;
+  right: 18px;
+  top: calc(50% - 40px);
+  transform: translateY(-50%);
+  width: 28px;
+  z-index: 20;
+}
+.turnnav-scroller {
+  position: relative;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.turnnav-scroller::-webkit-scrollbar { display: none; }
+.turnnav-marks { position: relative; }
+.turnnav-mark {
+  position: absolute;
+  right: 0;
+  width: 18px;
+  height: 10px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.turnnav-mark::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--text-muted);
+  opacity: 0.45;
+  transform: translateY(-50%);
+  transition: width 120ms ease, opacity 120ms ease, background 120ms ease;
+}
+.turnnav-mark.hovered::before {
+  width: 18px;
+  opacity: 0.85;
+}
+.turnnav-mark.active::before {
+  width: 18px;
+  opacity: 1;
+  background: var(--accent);
+}
+.turnnav-mark:focus-visible { outline: none; }
+.turnnav-mark:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0 -2px;
+  border-radius: 4px;
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+/* 预览浮层：贴在刻度左侧，不遮挡正文 */
+.turnnav-preview {
+  position: absolute;
+  right: calc(100% + 8px);
+  width: 280px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-radius: var(--r3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--sh-modal);
+  pointer-events: none;
+  z-index: 30;
+}
+.turnnav-preview-idx {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex: none;
+}
+.turnnav-preview-text {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* 可滚动时首尾渐隐，暗示"还有更多" */
+.turnnav-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 14px;
+  pointer-events: none;
+}
+.turnnav-fade.top {
+  top: 0;
+  background: linear-gradient(to bottom, var(--bg-canvas), transparent);
+}
+.turnnav-fade.bottom {
+  bottom: 0;
+  background: linear-gradient(to top, var(--bg-canvas), transparent);
+}
+.sessionstream { position: relative; flex: 1; overflow-y: auto; padding: 8px 0 24px; display: flex; flex-direction: column; gap: 24px; }
 .ssempty { color: var(--text-muted); font-size: 13px; padding: 32px 0; text-align: center; }
 .ssmore { align-self: center; margin-bottom: 4px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-subtle); background: var(--bg-inset); color: var(--text-secondary); font-size: 11.5px; cursor: pointer; }
 /* 轮失败提示：渲染为流末尾的 assistant 气泡（ss-error），不再是顶部横幅。
