@@ -543,10 +543,20 @@ export function HomePage() {
        * 「保持只读」不写信任——只读下模型只能读，写/执行被策略拦。
        */}
       {pendingTrust !== null && (
-        <div className="dropmask" style={{ zIndex: 60 }} onClick={(e) => e.stopPropagation()}>
+        /*
+         * **用 `overlay` 而不是 `dropmask`**。
+         *
+         * 之前复用了拖拽提示的 `dropmask` class，而它带 `pointer-events: none`
+         * ——那是给"松开以打开文件夹"的提示层用的（不能挡住拖拽），
+         * 但弹窗需要接收点击。于是整个弹窗连同两个按钮都点不动（实测）。
+         *
+         * `overlay` 是通用弹窗遮罩：有半透明背景、居中、`z-index: 90`、
+         * 且不限制 pointer-events。
+         */
+        <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="home-trust-title">
           <div className="modal" style={{ width: 500 }}>
             <div className="mh">
-              <h3 style={{ margin: 0 }}>{t('信任此文件夹？')}</h3>
+              <h3 id="home-trust-title" style={{ margin: 0 }}>{t('信任此文件夹？')}</h3>
             </div>
             <div className="mb" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <span>{t('未信任的文件夹只能读取。信任后，模型可以在此文件夹中修改文件并执行命令。')}</span>

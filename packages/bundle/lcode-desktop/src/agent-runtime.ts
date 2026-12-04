@@ -112,7 +112,7 @@ export interface AgentRuntimeOptions {
   readonly routerModel?: ModelSelection | undefined
 }
 
-import { memoryRoot, pluginsRoot, skillsRoot } from '@lcode/util'
+import { memoryRoot, pluginsRoot, skillsRoot, resolveLcodeHome } from '@lcode/util'
 import type { Disposer } from '@lcode/util'
 import type { SessionEvent } from '@lcode/session'
 import type { ApprovalService } from '@lcode/approval'
@@ -148,6 +148,7 @@ import { applyBundleFilter, composeRuntimeProfile, type InternalBundleEntry, typ
 import { registerLocalContextSources } from '@lcode/context-local'
 import { createSessionSearchTool } from '@lcode/tool-session-query'
 import { createLocalMemoryStore } from '@lcode/memory-local'
+import { slugify, writeShard, type RememberScope, type ShardType } from '@lcode/memory-local'
 import { registerContextBudget } from '@lcode/context-budget'
 import type { TokenMeasurement } from '@lcode/context-budget'
 import { createLocalCompactionSummary } from '@lcode/compaction-summary'
@@ -382,7 +383,7 @@ export async function createAgentRuntime(options: AgentRuntimeOptions = {}): Pro
   /*
    * 插件 HTTP 路由表（docs/30 §9.7）：平台只开放**入口**
    * （`lcode-plugin://<id>/<path>`），视频/流式/鉴权等资源由插件自己伺服的
-   * 路由提供——与 DSH 的 `ctx.webServer` 同一取舍，平台不必为每种资源
+   * 路由提供——平台不必为每种资源
    * 类型维护白名单。
    */
   const pluginRoutes = createPluginRouteRegistry()
@@ -394,14 +395,14 @@ export async function createAgentRuntime(options: AgentRuntimeOptions = {}): Pro
     // 插件自建 HTTP 路由（docs/30 §9.7）：平台只给入口，资源由插件伺服
     routes: pluginRoutes,
     /*
-     * 插件宿主**在进程内加载**（docs/30 §9.6，对齐 DSH）。
+     * 插件宿主**在进程内加载**（docs/30 §9.6）。
      *
      * 原先是"每个插件一个 utility process + AppContainer"，实测在 Windows
      * 上起不来：helper 把子进程降到 Low 完整性级别，而 Node 执行脚本要对
      * 驱动器根做 `realpath("D:\\")` → EPERM。改成 Job Object 去掉了
      * AppContainer，完整性降级仍在（实测 26s 超时 → 4.3s 退出，仍失败）。
      *
-     * DSH 的取舍：插件就是宿主进程里的模块，沙箱只约束模型执行的命令。
+     * 取舍：插件就是宿主进程里的模块，沙箱只约束模型执行的命令。
      * 插件安全由"只能调用 ctx 提供的能力 + contributes 逐项核对 + 权限
      * 白名单"保证。异常全部在本层捕获，不外泄到主进程顶层。
      */
@@ -603,7 +604,112 @@ function mountToolingBundle(options: AgentRuntimeOptions, sessions: LocalSession
   const workspaceOf = (sessionId: string) => sessions.workspaceOf(sessionId)
   const fs = ctx.has('fsFor') ? ctx.get('fsFor') : ctx.get('fs')
   for (const tool of createFsTools({ fs, workspaceRoot, workspaceOf, spill: ctx.get('spill') })) tools.register(tool)
-  const unregisterShell = tools.register(createShellTool({ shell: ctx.get('shell'), workspaceRoot, workspaceOf }))
+    /*
+   * **`remember` 工具：受控的记忆写入**。
+   *
+   * 为什么需要它：实测模型看到注入的「用户记忆」后会反推 `~/.lcode/memory/USER.md`
+   * 的路径并尝试 `edit`——但那个文件在工作区外，被 fs 权限判为越界（ET-DENIED）。
+   * 这层拦截是对的（通用文件写入不能随便碰工作区外），于是把"写记忆"从通用文件
+   * 操作提升为受控能力：只允许写这三份文件、只追加、不暴露任意路径。
+   *
+   * 三个 scope 与三份文件的对应见 resolveRememberTarget 的注释。
+   */
+  const rememberTool: typeof tools extends never ? never : Parameters<typeof tools.register>[0] = {
+    name: 'remember',
+    description:
+      '把一条信息持久保存下来，跨会话生效。用它代替直接编辑记忆文件——记忆文件在工作区之外，普通 write/edit 会被权限拦住。' +
+      '\n\nscope 三选一：' +
+      '\n- user：用户画像（这个人怎么工作：技术偏好、沟通习惯）' +
+      '\n- user-instructions：用户全局指令（跨项目的硬约定，如"不要自动 git commit"）' +
+      '\n- project：项目约定（这个仓库特有的规则、构建命令、踩过的坑）' +
+      '\n\n判断依据：换个项目还成立 → user-instructions；只对这个仓库成立 → project；描述这个人 → user。' +
+      '不确定时优先 project——写错的代价更小。' +
+      '\n\n不要记：一次性的任务细节、能从代码读到的、已经记过的。',
+    card: 'generic',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: {
+          type: 'string',
+          enum: ['user', 'user-instructions', 'project'],
+          description: 'user=用户画像，user-instructions=全局指令，project=项目约定',
+        },
+        content: { type: 'string', description: '要记住的内容，一句话一条。' },
+        key: {
+          type: 'string',
+          description:
+            '可选：这条记忆的稳定标识（kebab-case，如 pnpm-usage）。要**修正已有记忆**时传同一个 key，' +
+            '会覆盖那条而不是新增。不传则按内容生成新记忆。',
+        },
+      },
+      required: ['scope', 'content'],
+    },
+    describeAction: (args: { readonly scope?: string }) => ({
+      summary: `记住一条${args.scope === 'project' ? '项目约定' : args.scope === 'user-instructions' ? '全局指令' : '用户画像'}`,
+    }),
+    execute: async (call, opts) => {
+      const parsed = call.parsed as {
+        readonly scope: RememberScope
+        readonly content: unknown
+        readonly description?: unknown
+        readonly key?: unknown
+      }
+      const scope = parsed.scope
+      const content = parsed.content
+      if (typeof content !== 'string' || content.trim() === '') throw new Error('content 不能为空')
+      const sessionId = (opts.scope as { readonly sessionId?: string } | undefined)?.sessionId
+      const home = options.home ?? resolveLcodeHome()
+
+      /*
+       * **写到分片，不是追加进大文件**。
+       *
+       * 索引 `MEMORY.md` 由 writeShard 自动重建；注入给模型的只是索引，
+       * 细节按需读取——这样记忆增长不会撑爆常驻前缀。
+       */
+      const type: ShardType = scope === 'project' ? 'project' : scope === 'user' ? 'user' : 'feedback'
+      /*
+       * 项目分片的目录名：用工作区路径的 slug。取不到工作区时**报错而不是
+       * 落到 _unknown**——写错项目目录会让记忆归属混乱，比不写更糟。
+       */
+      let projectSlug: string | undefined
+      if (type === 'project') {
+        if (sessionId === undefined) {
+          throw new Error('当前会话没有关联工作区，无法写项目记忆。改用 scope=user 或 scope=user-instructions。')
+        }
+        const workspace = sessions.workspaceOf(sessionId)
+        if (workspace === undefined || workspace === '') {
+          throw new Error('当前会话没有关联工作区，无法写项目记忆。改用 scope=user 或 scope=user-instructions。')
+        }
+        projectSlug = slugify(workspace, 'workspace')
+      }
+
+      const result = writeShard({
+        root: memoryRoot(home),
+        type,
+        content,
+        ...(typeof parsed.description === 'string' && parsed.description !== ''
+          ? { description: parsed.description }
+          : {}),
+        ...(typeof parsed.key === 'string' && parsed.key !== '' ? { key: parsed.key } : {}),
+        ...(sessionId === undefined ? {} : { originSessionId: sessionId }),
+        ...(projectSlug === undefined ? {} : { projectSlug }),
+        now: new Date().toISOString(),
+      })
+
+      return {
+        scope,
+        type,
+        path: result.shard.absPath,
+        relPath: result.shard.relPath,
+        name: result.shard.meta.name,
+        overwritten: result.overwritten,
+      }
+    },
+  }
+  /* 记忆写入是纯本机文件操作，不产生外部副作用（describeAction 不申报 paths） */
+  const unregisterRemember = tools.register(rememberTool)
+
+const unregisterShell = tools.register(createShellTool({ shell: ctx.get('shell'), workspaceRoot, workspaceOf }))
   const unregisterTerminal = tools.register(createTerminalTool({ terminals: ctx.get('terminals'), workspaceRoot, workspaceOf }))
   const unregisterTodo = tools.register(createTodoWriteTool({ getSession: (sessionId: string) => sessions.sessionServiceFor(sessionId) }))
   /*
@@ -626,7 +732,7 @@ function mountToolingBundle(options: AgentRuntimeOptions, sessions: LocalSession
         workspaceOf,
         fallbackWorkspace: workspaceRoot,
       }))
-  return () => { unregisterSessionSearch(); unregisterCodeSearch?.(); unregisterTodo(); unregisterTerminal(); unregisterShell(); unregisterPrompt(); unregisterTools() }
+  return () => { unregisterSessionSearch(); unregisterCodeSearch?.(); unregisterTodo(); unregisterTerminal(); unregisterShell(); unregisterRemember(); unregisterPrompt(); unregisterTools() }
 }
 
 function mountPolicyBundle(options: AgentRuntimeOptions, services: DesktopServices, sessions: LocalSessionsApi, mutationAuthority: ReturnType<typeof createFsMutationAuthority>, ctx: DesktopServices['ctx'], profile: () => RuntimeCompositionSnapshot): RuntimeDisposer {
@@ -960,7 +1066,7 @@ function mountExtensionsBundle(
   /*
    * 验证工具（docs/30 §6）：在**一次性环境**里装一遍、启一遍、断言贡献项。
    *
-   * 对齐 DSH 的 scratch profile：`createAgentRuntime({ home: 临时目录 })`
+   * 一次性临时环境：`createAgentRuntime({ home: 临时目录 })`
    * 自建一整套服务，与用户运行时完全隔离，跑完即删。这样模型能自己修到
    * 通过，而不是让用户点"安装"才发现问题。
    */
@@ -1293,6 +1399,77 @@ function mountAgentBundle(
     { order: 850 },
   )
 
+  /*
+   * **记忆的使用引导**。
+   *
+   * ## 为什么明确指向「文件」而不是 MCP 工具
+   *
+   * 最初写的是「你有记忆工具（mcp__*memory*）」，但实测发现模型走了另一条路：
+   * 它从注入的 `### User memory` 段反推出 `~/.lcode/memory/USER.md` 的路径，
+   * 直接 `read` + `edit` 把偏好写了进去——**根本没碰 MCP 工具**。
+   *
+   * 这不是坏事：文件可读、可编辑、可审计，比 JSON 知识图谱透明得多，也不依赖
+   * 外部 MCP 服务的可用性。所以顺水推舟——**以文件为主路径**，把模型已经在做的
+   * 事写明白，而不是强迫它改用工具。
+   *
+   * ## 三处记忆的分工
+   *
+   * - `<home>/memory/USER.md`：**用户画像**（技能水平、口味、工作习惯）。跟着人走。
+   * - `<home>/AGENTS.md`：**全局指令**（跨项目的硬约定）。跟着人走。
+   * - `<workspace>/AGENTS.md`：**项目约定**。跟着仓库走，团队共享。
+   *
+   * 模型要记「这个人/这个项目怎么工作」时，应该写这三个文件，而不是另造一套。
+   *
+   * ## 为什么写得克制
+   *
+   * Anthropic 的实测：把「只记失败经验」这类**内容约束**强加给强模型反而掉分。
+   * 这里只讲「该记什么场景、写到哪」，不规定格式与条目结构。
+   */
+  const unregisterMemoryGuidance = systemPrompt.context('memory-guidance', ({ sessionId }) => {
+    /*
+     * 只有在**真的注入了记忆内容**时才讲这件事。
+     *
+     * 三份文件都为空时模型看不到任何记忆线索，此时说"你的记忆在某些文件里"
+     * 反而诱导它去猜路径。有内容才讲，语义才对得上。
+     *
+     * 与 `memory` 段用同一套工作区解析：引导讲的是"你刚看到的那些内容来自哪"，
+     * 判定口径必须一致，否则会出现"讲了三份文件、实际只注入了两份"的错位。
+     */
+    let hasMemoryContent = false
+    try {
+      const workspace = sessionId === undefined ? undefined : sessions.workspaceOf(sessionId)
+      const snapshot = workspace === undefined || workspace === ''
+        ? memoryStore.read({ home: services.home })
+        : memoryStore.read({ home: services.home, workspaceRoot: workspace, cwd: workspace })
+      hasMemoryContent = snapshot.injected.trim() !== ''
+    } catch {
+      return ''
+    }
+    if (!hasMemoryContent) return ''
+    return [
+      '## 关于跨会话记忆',
+      '',
+      '上面注入的「记忆索引」是跨会话生效的持久记忆目录。索引里每行是一条记忆的摘要 + 链接；',
+      '**细节按需用 read 打开对应文件**，不要凭摘要猜内容。',
+      '',
+      '写记忆用 `remember` 工具（不要直接 write/edit 记忆文件——它们在当前工作区之外，会被权限拦住）。',
+      '三个 scope 决定写到哪：',
+      '',
+      '- `user` —— 用户画像（技能水平、偏好、习惯）',
+      '- `user-instructions` —— 用户全局指令（跨项目的硬约定，如"不要自动 commit"）',
+      '- `project` —— 项目经验（这个仓库特有的坑与解法、构建命令、架构约束）',
+      '',
+      '**该记**：用户明确要求记住的；反复用到的偏好或约定；踩过的坑与解法。',
+      '**不该记**：一次性的任务细节；从代码或文档里能直接读到的；索引里已经有的。',
+      '',
+      '**修正已有记忆时传同一个 `key`**，会覆盖那条而不是新增。',
+      '记住的结论要附上依据（Why）——只记结论的记忆无法被质疑。',
+      '',
+      '另外，项目里若存在 `AGENTS.md`，那是**团队共享的规则**（人写），与你的个人记忆是两回事，',
+      '不要把个人经验写进 `AGENTS.md`。',
+    ].join('\n')
+  }, { order: 855 })
+
   const unregisterContextBudget = registerContextBudget({ ctx })
   const compaction = createLocalCompactionSummary()
   unregisterServices.push(ctx.set('compaction', compaction))
@@ -1313,6 +1490,7 @@ function mountAgentBundle(
     unregisterContextBudget()
     unregisterContextSources()
     unregisterMemoryPrompt()
+    unregisterMemoryGuidance()
     uninstallCheckpoints()
     for (const unregister of unregisterServices.reverse()) unregister()
   }

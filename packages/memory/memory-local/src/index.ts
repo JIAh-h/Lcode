@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type {} from '@lcode/context'
 import { memoryRoot } from '@lcode/util'
 import { collectInstructionChain, readUserInstructions, USER_INSTRUCTIONS_FILE, type InstructionChain } from './instructions.ts'
+import { migrateLegacyUserMemory, readIndex } from './shards.ts'
 
 /**
  * 本地记忆存储（docs/28）。
@@ -29,7 +30,7 @@ export const USER_MEMORY_FILE = 'USER.md'
 /**
  * 记忆注入的硬上限。
  *
- * 与 Claude Code 的 `MEMORY.md` 同量级（200 行 / 25KB）：记忆进稳定前缀，
+ * 量级（200 行 / 25KB）：记忆进稳定前缀，
  * 体积直接决定每一步的固定成本。超了就截断并如实告知，而不是无声地撑大前缀。
  */
 export const MEMORY_MAX_CHARS = 25_000
@@ -50,6 +51,8 @@ export interface MemoryFileInfo {
 export interface MemorySnapshot {
   /** 用户画像（`<home>/memory/USER.md`）；与全局指令分开，语义不变 */
   readonly user: MemoryFileInfo | null
+  /** 记忆索引（`memory/MEMORY.md`）：注入的就是这份，几百字节 */
+  readonly memoryIndex?: string | undefined
   /** 用户全局指令（`<home>/AGENTS.md`），跨项目生效 */
   readonly userInstructions?: MemoryFileInfo | null | undefined
   readonly project: readonly MemoryFileInfo[]
@@ -158,7 +161,7 @@ export function createLocalMemoryStore(): MemoryStore {
       }
 
       /*
-       * **项目指令链**（对齐 DSH 的 dsh-agent-instructions）。
+       * **项目指令链**。
        *
        * 从工作区根一路列到当前目录的每层候选文件，去重后按「宽泛 → 具体」
        * 排序、按预算裁剪。这样 monorepo 里 packages/a 与 packages/b 各自的
@@ -205,6 +208,30 @@ export function createLocalMemoryStore(): MemoryStore {
       }
 
 
+      /*
+       * **记忆索引**（`memory/MEMORY.md`）：注入的就是这份，不是全部记忆。
+       *
+       * 索引只有一行行链接（几百字节），细节由模型按需 read 分片文件——
+       * 这样记忆无限增长也不会撑爆常驻前缀。
+       */
+      /*
+       * 旧 `USER.md` → user 分片的一次性迁移。
+       *
+       * 幂等且非破坏（原文件改名 `.migrated` 留作备份）；已有 user 分片时跳过。
+       * 放在 read 里而不是启动钩子：read 是"注入记忆"的唯一入口，
+       * 在它之前完成迁移才能保证第一次注入就是新结构。
+       */
+      try {
+        migrateLegacyUserMemory(memoryRoot(home), new Date().toISOString())
+      } catch {
+        // 迁移失败不影响读取（旧逻辑仍在）
+      }
+
+      const memoryIndex = readIndex(memoryRoot(home))
+      if (memoryIndex !== '') {
+        sections.push(`### 记忆索引（每条点开可看详情）\n${memoryIndex}`)
+      }
+
       const merged = sections.join('\n\n')
       const clamped = clamp(merged)
       return {
@@ -213,6 +240,7 @@ export function createLocalMemoryStore(): MemoryStore {
         ...(chain === undefined
           ? {}
           : { chain: { omitted: chain.omitted, deduped: chain.deduped, usedBytes: chain.usedBytes } }),
+        ...(memoryIndex === '' ? {} : { memoryIndex }),
         injected: clamped.text,
         injectedChars: clamped.text.length,
         ...(userInstructions === null ? {} : { userInstructions }),
@@ -233,3 +261,25 @@ export function createLocalMemoryStore(): MemoryStore {
     },
   }
 }
+
+export { appendMemoryEntry, resolveRememberTarget, type RememberScope } from './remember.ts'
+
+export {
+  MEMORY_INDEX,
+  MAX_INDEX_ENTRIES,
+  MAX_SHARD_CHARS,
+  deleteShard,
+  indexBytes,
+  listShards,
+  migrateLegacyUserMemory,
+  readIndex,
+  rebuildIndex,
+  renderIndex,
+  renderShard,
+  slugify,
+  writeShard,
+  type IndexEntry,
+  type MemoryShard,
+  type ShardMeta,
+  type ShardType,
+} from './shards.ts'
