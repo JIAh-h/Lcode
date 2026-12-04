@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type {} from '@lcode/context'
-import { memoryRoot, normalizePath } from '@lcode/util'
+import { memoryRoot } from '@lcode/util'
+import { collectInstructionChain, readUserInstructions, USER_INSTRUCTIONS_FILE, type InstructionChain } from './instructions.ts'
 
 /**
  * 本地记忆存储（docs/28）。
@@ -47,8 +48,13 @@ export interface MemoryFileInfo {
 }
 
 export interface MemorySnapshot {
+  /** 用户画像（`<home>/memory/USER.md`）；与全局指令分开，语义不变 */
   readonly user: MemoryFileInfo | null
+  /** 用户全局指令（`<home>/AGENTS.md`），跨项目生效 */
+  readonly userInstructions?: MemoryFileInfo | null | undefined
   readonly project: readonly MemoryFileInfo[]
+  /** 指令链的诊断信息（哪些因预算省略 / 去重），用于设置页展示与排障 */
+  readonly chain?: { readonly omitted: readonly string[]; readonly deduped: readonly string[]; readonly usedBytes: number } | undefined
   /** 真正会被注入的合并文本（已按上限裁剪） */
   readonly injected: string
   /** 注入文本的字符数（用于界面显示成本） */
@@ -57,15 +63,17 @@ export interface MemorySnapshot {
 
 export interface MemoryStore {
   /** 读取当前生效的记忆（不写盘） */
-  read(input: { readonly home: string; readonly workspaceRoot?: string | undefined }): MemorySnapshot
+  read(input: {
+    readonly home: string
+    readonly workspaceRoot?: string | undefined
+    /** 当前会话工作目录：决定指令链的「具体」端（monorepo 里改子包时生效） */
+    readonly cwd?: string | undefined
+  }): MemorySnapshot
   /** 写用户记忆（整文件覆盖）。返回写入后的信息。 */
   writeUser(input: { readonly home: string; readonly text: string }): MemoryFileInfo
   /** 读用户记忆原文（编辑用；不存在返回空串） */
   readUser(input: { readonly home: string }): string
 }
-
-/** 项目记忆的候选文件名，按此顺序拼进上下文 */
-const PROJECT_MEMORY_FILES = ['AGENTS.md', 'CLAUDE.md', '.lcode/instructions.md'] as const
 
 declare module '@lcode/context' {
   interface Services { memory: MemoryStore }
@@ -108,6 +116,15 @@ function info(name: string, path: string, text: string): MemoryFileInfo {
   }
 }
 
+/** 取文件 mtime；失败时用当前时间（仅展示，不影响注入）。 */
+function timestampOf(path: string): number {
+  try {
+    return statSync(path).mtimeMs
+  } catch {
+    return Date.now()
+  }
+}
+
 function readIfExists(path: string): string | undefined {
   try {
     if (!existsSync(path)) return undefined
@@ -117,58 +134,88 @@ function readIfExists(path: string): string | undefined {
   }
 }
 
-function readProjectFile(workspaceRoot: string, rel: string): { readonly info: MemoryFileInfo; readonly text: string } | undefined {
-  const text = readIfExists(join(workspaceRoot, rel))
-  if (text === undefined || text.trim() === '') return undefined
-  let updatedAt = Date.now()
-  try {
-    updatedAt = statSync(join(workspaceRoot, rel)).mtimeMs
-  } catch {
-    // 读不到 mtime 就用当前时间：展示层只是参考，不影响注入内容
-  }
-  return { info: { ...info(rel.replaceAll('/', '\\'), rel, text), updatedAt }, text }
-}
 
 export function createLocalMemoryStore(): MemoryStore {
   return {
-    read({ home, workspaceRoot }) {
+    read({ home, workspaceRoot, cwd }) {
       const sections: string[] = []
-      const project: MemoryFileInfo[] = []
 
-      // 项目记忆：工作区内的指令文件（团队共享，随仓库提交）
-      if (workspaceRoot !== undefined && workspaceRoot !== '') {
-        const root = normalizePath(workspaceRoot)
-        for (const rel of PROJECT_MEMORY_FILES) {
-          const found = readProjectFile(root, rel)
-          if (found === undefined) continue
-          project.push(found.info)
-          sections.push(`### Project memory: ${rel}\n${found.text}`)
-        }
-      }
-
-      // 用户记忆：跟着人走
-      let user: MemoryFileInfo | null = null
+      /*
+       * **用户画像（`memory/USER.md`）排在最前**：个人偏好优先于项目约定。
+       *
+       * 这是既有契约（有回归测试守着）。它与下面两个来源语义不同：
+       * - `USER.md` 是「这个人怎么工作」（技能水平、偏好），设置页可编辑；
+       * - `<home>/AGENTS.md` 是「全局硬指令」，跨项目生效；
+       * - 项目内的 `AGENTS.md` 链是「这个仓库的约定」。
+       */
       const userPath = join(memoryRoot(home), USER_MEMORY_FILE)
       const userText = readIfExists(userPath)
-      if (userText !== undefined && userText.trim() !== '') {
-        let updatedAt = Date.now()
-        try {
-          updatedAt = statSync(userPath).mtimeMs
-        } catch {
-          // 同上：仅展示用
-        }
-        user = { ...info(USER_MEMORY_FILE, userPath, userText), updatedAt }
-        // 用户记忆排在项目记忆之前：个人偏好优先于项目约定
-        sections.unshift(`### User memory\n${userText}`)
+      const user: MemoryFileInfo | null = userText !== undefined && userText.trim() !== ''
+        ? { ...info(USER_MEMORY_FILE, userPath, userText), updatedAt: timestampOf(userPath) }
+        : null
+      if (user !== null) {
+        sections.push(`### User memory\n${userText}`)
       }
+
+      /*
+       * **项目指令链**（对齐 DSH 的 dsh-agent-instructions）。
+       *
+       * 从工作区根一路列到当前目录的每层候选文件，去重后按「宽泛 → 具体」
+       * 排序、按预算裁剪。这样 monorepo 里 packages/a 与 packages/b 各自的
+       * AGENTS.md 都能在改对应目录时生效，而不是只读根目录那一份。
+       */
+      let chain: InstructionChain | undefined
+      const project: MemoryFileInfo[] = []
+      if (workspaceRoot !== undefined && workspaceRoot !== '') {
+        chain = collectInstructionChain({
+          workspaceRoot,
+          ...(cwd === undefined ? {} : { cwd }),
+        })
+        for (const file of chain.files) {
+          project.push({
+            name: file.relPath,
+            path: file.absPath,
+            chars: file.text.length,
+            lines: countLines(file.text),
+            updatedAt: timestampOf(file.absPath),
+            truncated: file.truncated,
+          })
+          sections.push(`### Project memory: ${file.relPath}\n${file.text}`)
+        }
+      }
+
+      /*
+       * 用户**全局指令**（`<home>/AGENTS.md`）：跨项目的硬约定。
+       *
+       * 单独一个字段而不是复用 `user`：`user` 的既有语义是 `memory/USER.md`
+       * （用户画像，设置页可编辑），改它的含义会破坏既有调用方与测试。
+       */
+      let userInstructions: MemoryFileInfo | null = null
+      const globalInstructions = readUserInstructions(home)
+      if (globalInstructions !== undefined) {
+        userInstructions = {
+          name: USER_INSTRUCTIONS_FILE,
+          path: globalInstructions.path,
+          chars: globalInstructions.text.length,
+          lines: countLines(globalInstructions.text),
+          updatedAt: timestampOf(globalInstructions.path),
+          truncated: false,
+        }
+        sections.push(`### 用户全局指令（AGENTS.md）\n${globalInstructions.text}`)
+      }
+
 
       const merged = sections.join('\n\n')
       const clamped = clamp(merged)
       return {
         user,
         project,
+        ...(chain === undefined
+          ? {}
+          : { chain: { omitted: chain.omitted, deduped: chain.deduped, usedBytes: chain.usedBytes } }),
         injected: clamped.text,
         injectedChars: clamped.text.length,
+        ...(userInstructions === null ? {} : { userInstructions }),
       }
     },
 

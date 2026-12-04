@@ -1281,7 +1281,14 @@ function mountAgentBundle(
         // 没有工作区时仍可注入用户记忆（它跟着人走）
         return memoryStore.read({ home: services.home }).injected
       }
-      return memoryStore.read({ home: services.home, workspaceRoot: workspace }).injected
+      /*
+       * `cwd` 让指令链能带上"更具体的那一层"。
+       *
+       * 目前的会话头只记录**工作区根**一个路径（`sessions.workspaceOf` 返回的就是
+       * 头部 `cwd`），所以这里与 `workspaceRoot` 同值——指令链目前只到根目录那层。
+       * 仍然显式传入：将来会话头支持子目录时，这行自动生效，不需要再改。
+       */
+      return memoryStore.read({ home: services.home, workspaceRoot: workspace, cwd: workspace }).injected
     },
     { order: 850 },
   )
