@@ -1760,6 +1760,119 @@ function TrustSection() {
   )
 }
 
+/* ───────── 分区：关于与更新（docs/33） ───────── */
+
+interface UpdateState {
+  readonly status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+  readonly version?: string
+  readonly percent?: number
+  readonly error?: string
+  readonly canInstall: boolean
+}
+
+const UPDATE_STATUS_TEXT: Record<UpdateState['status'], string> = {
+  idle: '尚未检查',
+  checking: '正在检查更新…',
+  available: '发现新版本，正在下载',
+  'not-available': '已是最新版本',
+  downloading: '正在下载更新…',
+  downloaded: '更新已下载，重启后安装',
+  error: '检查更新失败',
+}
+
+/**
+ * 版本与自动更新。
+ *
+ * **为什么更新状态不自动弹窗**：更新不影响用户当前能做的事——应用照常运行。
+ * 主动弹窗只会打断正在进行的任务；这里给一个安静的状态 + 手动按钮。
+ * 只有「重启并安装」需要用户明确点，因为那会真的关掉应用。
+ */
+function AboutSection() {
+  const [state, setState] = useState<UpdateState>({ status: 'idle', canInstall: false })
+  const [checking, setChecking] = useState(false)
+
+  useEffect(() => {
+    const api = window.lcode?.update
+    if (api === undefined) return
+    /* 初次挂载读一次当前状态（启动时可能已经查过） */
+    void api.state().then((s) => setState(s as UpdateState)).catch(() => undefined)
+    /* 之后订阅主进程推送（下载进度等） */
+    return api.onState((s) => setState(s as UpdateState))
+  }, [])
+
+  const check = async (): Promise<void> => {
+    const api = window.lcode?.update
+    if (api === undefined) return
+    setChecking(true)
+    try {
+      setState((await api.check()) as UpdateState)
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  const install = (): void => {
+    void window.lcode?.update?.install()
+  }
+
+  const percent = state.percent ?? 0
+
+  return (
+    <>
+      <h2>{t('关于与更新')}</h2>
+      <div className="sub">{t('Lcode 会自动检查新版本；下载完成后由你决定何时重启安装。')}</div>
+
+      <div className="sect">
+        <div className="sh2">{t('版本信息')}</div>
+        <div className="trow">
+          <span className="tp">{t('当前版本')}</span>
+          <span className="tm mono">0.1.0</span>
+        </div>
+        <div className="trow">
+          <span className="tp">{t('更新状态')}</span>
+          <span className="tm">
+            {t(UPDATE_STATUS_TEXT[state.status])}
+            {state.version !== undefined && state.status !== 'not-available' ? ` · v${state.version}` : ''}
+          </span>
+        </div>
+        {state.status === 'downloading' ? (
+          <div className="trow">
+            <span className="tp">{t('下载进度')}</span>
+            <span className="tm mono">{percent}%</span>
+          </div>
+        ) : null}
+        {state.status === 'error' && state.error !== undefined ? (
+          <div className="trow">
+            <span className="tp">{t('失败原因')}</span>
+            <span className="tm" style={{ color: 'var(--danger)' }}>{state.error}</span>
+          </div>
+        ) : null}
+
+        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+          <button
+            onClick={() => void check()}
+            disabled={checking || state.status === 'downloading'}
+          >
+            {checking ? t('检查中…') : t('检查更新')}
+          </button>
+          {state.canInstall ? (
+            <button className="primary" onClick={install}>
+              {t('重启并安装')}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="warnrow" style={{ marginTop: 16 }}>
+        <span className="wt">{t('说明')}</span>
+        <span>
+          {t('自动更新只在安装器版本可用；便携版与开发态需要手动下载新版本。')}
+        </span>
+      </div>
+    </>
+  )
+}
+
 /* ───────── 分区：技能 ───────── */
 
 interface SkillRow {
@@ -3914,6 +4027,7 @@ const SECTIONS: { g?: string; id?: string; label?: string }[] = [
   { id: 'appearance', label: '外观' },
   { id: 'keys', label: '键盘快捷键' },
   { id: 'account', label: '账户' },
+  { id: 'about', label: '关于与更新' },
   { g: '模型' },
   { id: 'providers', label: '模型' },
   { id: 'agentPresets', label: 'Agent 预设' },
@@ -3942,6 +4056,8 @@ function SectionBody({ id }: { id: string }) {
       return <KeysSection />
     case 'account':
       return <AccountSection />
+    case 'about':
+      return <AboutSection />
     case 'providers':
       return <ModelSection />
     case 'agentPresets':

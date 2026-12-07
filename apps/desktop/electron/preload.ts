@@ -218,6 +218,25 @@ const api = {
     writeUser: (input: unknown): Promise<unknown> => ipcRenderer.invoke('lcode:memory.writeUser', input),
   },
   /**
+   * 自动更新（docs/33）。
+   *
+   * `state` 读当前状态；`onState` 订阅主进程推送的状态变化（下载进度等）。
+   * 安装永远由用户点「重启并安装」触发——不静默重启。
+   */
+  update: {
+    state: (): Promise<unknown> => ipcRenderer.invoke('lcode:update.state'),
+    check: (): Promise<unknown> => ipcRenderer.invoke('lcode:update.check'),
+    install: (): Promise<unknown> => ipcRenderer.invoke('lcode:update.install'),
+    /** 订阅状态变化；返回取消订阅函数 */
+    onState: (handler: (state: unknown) => void): (() => void) => {
+      const listener = (_e: unknown, state: unknown): void => handler(state)
+      ipcRenderer.on('lcode:update.state', listener as never)
+      return (): void => {
+        ipcRenderer.off('lcode:update.state', listener as never)
+      }
+    },
+  },
+  /**
    * 渲染层插件（docs/30 §9）：已启用插件声明的 client 入口源码。
    *
    * 返回**源码字符串**而不是路径：渲染进程在 dev 走 http、生产走 file://，

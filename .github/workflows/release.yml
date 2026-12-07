@@ -1,0 +1,120 @@
+name: Release
+
+# 推 `v*` tag 触发：跑门禁 → 打包 → 传 GitHub Releases。
+#
+# ## 为什么用 tag 而不是分支
+#
+# Releases 是**不可变**的：0.1.0 发出去就固定了，不会因为 develop 往前走而变。
+# 分支会移动，tag 不会——用它做发版点，版本号与产物一一对应，出问题能精确回滚到某一次构建。
+#
+# ## 为什么先跑门禁再打包
+#
+# 门禁红着还发版，等于把已知问题推给用户。CI 里先跑一遍 `pnpm typecheck` / `pnpm test`，
+# 绿了才打包——宁可不发，也不发坏的。
+#
+# ## 签名是可选的
+#
+# 未配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 时，产物**未签名**：用户双击会看到
+# SmartScreen 提示，点「更多信息 → 仍要运行」即可安装。
+# **自动更新不受影响**（`electron-updater` 校验 sha512，与签名无关）。
+#
+# 想签名：在仓库 Settings → Secrets and variables → Actions 里加
+# `CSC_LINK`（.pfx 的 base64）与 `CSC_KEY_PASSWORD`。
+# 配置后 `verify-signed.mjs` 会校验产物确实签了，没签就失败。
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 验证 pnpm 版本
+        run: |
+          pnpm --version
+          test "$(pnpm --version)" = "9.12.0"
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # ── 门禁：红了就不发 ──
+      - name: 类型检查
+        run: pnpm typecheck
+
+      - name: 单元测试
+        run: pnpm test
+
+      - name: 依赖方向检查
+        run: pnpm check:deps
+
+      - name: 文档集校验
+        run: pnpm check:docs
+
+      # ── 打包 ──
+      - name: 打包安装器与便携版
+        env:
+          # 存在时签名；不存在则跳过（产物未签名，用户需点「仍要运行」）
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm package:setup
+
+      # 只有配了证书才校验签名；没配时产物必然未签名，校验会失败
+      - name: 校验签名（仅配置证书时）
+        if: env.CSC_LINK != ''
+        run: node scripts/verify-signed.mjs
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+
+      - name: 列出产物
+        shell: pwsh
+        run: |
+          Get-ChildItem out -File | Where-Object { $_.Extension -in '.exe','.zip','.yml','.blockmap' } |
+            ForEach-Object { "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      # ── 发布 ──
+      # `latest.yml` 必须一起上传：electron-updater 靠它发现新版本，
+      # 缺了这个文件，已安装的用户永远收不到更新。
+      - name: 上传到 GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/Lcode Setup *.exe
+            out/Lcode Setup *.exe.blockmap
+            out/latest.yml
+            out/lcode-win32-x64.zip
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          body: |
+            ## 安装
+
+            | 文件 | 说明 |
+            |---|---|
+            | `Lcode Setup <version>.exe` | **推荐**：安装器，支持自动更新 |
+            | `lcode-win32-x64.zip` | 便携版，解压即用，**不支持自动更新** |
+
+            ### 首次运行可能看到「Windows 已保护你的电脑」
+
+            这是因为安装包未做代码签名（个人项目暂未购买证书）。点
+            **更多信息 → 仍要运行** 即可。
+
+            自动更新不受影响：已安装的用户会在下次启动时自动发现这个版本。
+
+            ---
+            自动生成的发版说明见下方。

@@ -32,6 +32,7 @@ import type { ParsedGitFile } from "@lcode/lcode-desktop";
 import type { AgentRuntime, CodeIndexService, DesktopModelFeature, DesktopServices, LspServerDef, McpServerConfig } from "@lcode/lcode-desktop";
 import { createApprovalService } from "@lcode/approval";
 import { initLogger, log } from "./logger.ts";
+import { initAutoUpdate, registerUpdateIpc } from "./updater.ts";
 import { createWebFetcher } from "@lcode/web-fetch";
 import {
   createTavilySearchBackend,
@@ -4032,6 +4033,16 @@ app.whenReady().then(() => {
    */
   registerPluginAssetProtocol();
   createMainWindow();
+  /*
+   * 自动更新：注册 IPC（渲染层随时可读状态），并在启动 15 秒后查一次。
+   *
+   * 放在 createMainWindow 之后：更新状态要推给窗口，窗口得先存在。
+   * 窗口引用用 getAllWindows() 取——createMainWindow 不往外暴露引用，
+   * 而自动更新只需要「当前有没有窗口」这个信息。
+   * 内部会自己判定开发态 / 非 Windows / 便携版并跳过。
+   */
+  registerUpdateIpc();
+  initAutoUpdate(() => BrowserWindow.getAllWindows()[0] ?? null, true);
   startTrashPruner();
   // 装配失败不该让窗口起不来：模型页会显示不可用，而不是整个应用打不开
   void models().catch((err: unknown) => {
