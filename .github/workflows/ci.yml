@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, develop, 'release/**']
+    branches: [master]
   pull_request:
 
 # 门禁表见 docs/23 §8.1。这里落地的是「不需要密钥、不需要 Electron」的六项。
@@ -12,8 +12,8 @@ on:
 # 若产物缺失，这些测试**会失败**（不是跳过）——这是刻意的：宁可 CI 红，也不静默跳过数据层验收。
 # Electron 侧的 ABI 130 双构建（docs/24 §7.1）不在 CI 内，属本地/发布流程。
 #
-# `release/**` 也跑门禁：发版分支只收 bug 修复，但它仍然要过全部检查——
-# 发版分支上出红比在 develop 上出红更麻烦（要重开分支或撤回 tag）。
+# 单主线（docs/33 §4）：只在 master 与 PR 上跑。功能分支靠 PR 触发，
+# 不需要单独列分支名——PR 事件本身就覆盖了所有来源分支。
 jobs:
   gates:
     runs-on: ubuntu-latest
