@@ -132,6 +132,18 @@ module.exports = {
 
   win: {
     icon: join(repoRoot, 'apps', 'desktop', 'resources', 'app_icon.ico'),
+    /*
+     * **产物文件名不能带空格**。
+     *
+     * `latest.yml` 里的下载地址会由 `electron-updater` 用
+     * `p.replace(/ /g, '-')` 把空格转成连字符（见其 `getBaseDownloadPath`）。
+     * 如果实际文件叫 `Lcode Setup 0.1.1.exe` 而清单里写 `Lcode-Setup-0.1.1.exe`，
+     * GitHub Releases 上就找不到那个文件——**已安装的用户会一直下载失败**，
+     * 而且日志只报 404，很难联想到是文件名问题。
+     *
+     * 所以这里显式把 artifactName 固定成连字符形式，让文件名与清单一致。
+     */
+    artifactName: 'Lcode-Setup-${version}.${ext}',
     target: [
       {
         target: 'nsis',
@@ -151,10 +163,17 @@ module.exports = {
      * 证书与密码从环境变量读（`CSC_LINK` / `CSC_KEY_PASSWORD`），**不进仓库**。
      * 缺变量时 electron-builder 会跳过签名并打日志——所以 `scripts/verify-signed.mjs`
      * 会显式校验产物是否真的签了。
+     *
+     * **注意**：`signingHashAlgorithms` 与 `rfc3161TimeStampServer` 属于
+     * `signtoolOptions`，**不是 `win` 的直接字段**。放在 `win` 层级会让
+     * electron-builder 26 直接报 "configuration.win should be null" 并拒绝构建
+     * （实测踩过——打包在配置校验阶段就失败，根本到不了签名环节）。
      */
     signAndEditExecutable: true,
-    signingHashAlgorithms: ['sha256'],
-    ...(timeStampServer === undefined ? {} : { rfc3161TimeStampServer: timeStampServer }),
+    signtoolOptions: {
+      signingHashAlgorithms: ['sha256'],
+      ...(timeStampServer === undefined ? {} : { rfc3161TimeStampServer: timeStampServer }),
+    },
   },
 
   /*

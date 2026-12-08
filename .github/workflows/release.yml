@@ -52,6 +52,20 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
+      # ── 原生模块：必须在打包之前构建 ──
+      #
+      # 两个产物都被 .gitignore 忽略（不进仓库），只能由构建机产出：
+      #   1. better-sqlite3 的 Electron ABI 130 绑定（`native/electron-130/better_sqlite3.node`）
+      #   2. Windows 沙箱 helper（`native/lcode-sandbox-win32.exe`）
+      #
+      # `package-portable.mjs` 会硬性检查这两个文件，缺了直接抛错——
+      # 所以这一步**不能省**，省了打包必失败。
+      - name: 构建 Electron ABI 原生模块
+        run: pnpm --filter @lcode/session-persistence-sqlite native:build
+
+      - name: 构建 Windows 沙箱 helper
+        run: pnpm native:build-sandbox-win32
+
       # ── 门禁：红了就不发 ──
       - name: 类型检查
         run: pnpm typecheck

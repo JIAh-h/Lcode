@@ -26,6 +26,18 @@ const sqlitePackage = join(desktopRoot, 'node_modules', 'better-sqlite3')
 const sqliteNative = join(repoRoot, 'packages', 'session-persistence', 'session-persistence-sqlite', 'native')
 const sandboxNative = join(repoRoot, 'packages', 'sandbox', 'sandbox-win32', 'native', 'lcode-sandbox-win32.exe')
 const outRoot = join(repoRoot, 'out', 'lcode-win32-x64')
+
+/**
+ * 版本号从 `apps/desktop/package.json` 读，**不硬编码**。
+ *
+ * 之前这里写死 `'0.1.0'`，于是发 0.1.1 时产物仍然叫 `Lcode Setup 0.1.0.exe`、
+ * exe 内嵌版本也是 0.1.0——改了 package.json 完全没效果，还容易误以为发版成功。
+ * 版本号只有一个来源（package.json），打包脚本跟着它走。
+ */
+const appVersion = JSON.parse(await readFile(join(desktopRoot, 'package.json'), 'utf8')).version
+if (typeof appVersion !== 'string' || appVersion === '') {
+  throw new Error('apps/desktop/package.json 缺少 version 字段')
+}
 const appRoot = join(outRoot, 'resources', 'app')
 const archivePath = join(repoRoot, 'out', 'lcode-win32-x64.zip')
 const execFileAsync = promisify(execFile)
@@ -55,8 +67,8 @@ const appIcon = join(desktopRoot, 'resources', 'app_icon.ico')
 await requireFile(appIcon, '缺少应用图标')
 await rcedit(join(outRoot, 'Lcode.exe'), {
   icon: appIcon,
-  'file-version': '0.1.0',
-  'product-version': '0.1.0',
+  'file-version': appVersion,
+  'product-version': appVersion,
   'version-string': {
     FileDescription: 'Lcode',
     ProductName: 'Lcode',
@@ -74,7 +86,7 @@ await writeFile(
   JSON.stringify(
     {
       name: 'lcode-desktop',
-      version: '0.1.0',
+      version: appVersion,
       main: 'dist/main.js',
       /*
        * 下面三项不是运行时需要，而是 electron-builder 生成安装器时读的：
@@ -128,7 +140,7 @@ await rm(archivePath, { force: true })
 await execFileAsync('tar.exe', ['-a', '-c', '-f', archivePath, '-C', outRoot, '.'])
 const manifest = {
   product: 'Lcode',
-  version: '0.1.0',
+  version: appVersion,
   target: 'win32-x64-portable',
   electron: typeof electronManifest.version === 'string' ? electronManifest.version : 'unknown',
   generatedAt: new Date().toISOString(),
