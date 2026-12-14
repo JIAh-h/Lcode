@@ -224,7 +224,19 @@ export class PluginLifecycleManager {
       await this.#release(record)
       this.#records.delete(record.key)
       if (error instanceof LcodeErrorImpl) throw error
-      throw activationFailed('Plugin activation failed', error)
+      /*
+       * **把真实原因带进错误消息**。
+       *
+       * 之前只抛 `'Plugin activation failed'`，CI 上失败时日志里只有这一句——
+       * 完全看不出是 `import()` 路径错、还是插件 `activate()` 里抛了别的东西。
+       * 实测排查成本很高（要本地复现 + 逐行加日志）。
+       *
+       * 这里把 `error` 的 message 与插件标识一起带出去；`cause` 仍然保留原始错误，
+       * 上层要栈信息时还能拿到。
+       */
+      const reason = error instanceof Error ? error.message : String(error)
+      const { id, version } = record.target.manifest
+      throw activationFailed(`Plugin activation failed: ${id}@${version} — ${reason}`, error)
     }
   }
 

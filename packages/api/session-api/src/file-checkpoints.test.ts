@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { InMemorySessionStore } from '@lcode/session'
-import { asSessionId } from '@lcode/util'
+import { asSessionId, normalizePath } from '@lcode/util'
 import { createLocalFileCheckpointService } from './file-checkpoints.ts'
 
 const roots: string[] = []
@@ -14,6 +14,22 @@ afterEach(async () => {
 })
 
 describe('LocalFileCheckpointService', () => {
+  it('工具报告工作区的真实路径时，快照和恢复仍使用会话选定的目录名', async () => {
+    const { root, workspace, session, checkpoints } = harness()
+    // 用父目录别名稳定模拟 Windows 临时路径的两种拼写，不依赖系统启用 8.3 短名。
+    const alias = join(root, 'alias')
+    symlinkSync(workspace, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const selected = join(alias, 'project')
+    mkdirSync(selected)
+    const file = join(selected, 'entry.txt')
+    writeFileSync(file, 'before')
+    const first = await captureTurn(session, checkpoints, selected, 1, [{ callId: 'c1', path: realpathSync.native(file) }])
+    expect(first.files.map(entry => entry.path)).toEqual([normalizePath(file)])
+    writeFileSync(file, 'after')
+    await checkpoints.restore({ sessionId: 'session-1', workspaceRoot: selected, session, checkpointId: first.checkpointId })
+    expect(await readFile(file, 'utf8')).toBe('before')
+  })
+
   it('恢复旧检查点会恢复已跟踪文本并删除后续工具创建的文件，历史只追加 restore 事件', async () => {
     const { home, workspace, session, checkpoints } = harness()
     void home

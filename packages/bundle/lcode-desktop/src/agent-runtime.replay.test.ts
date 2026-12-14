@@ -37,21 +37,25 @@ describe('M-ENG-03：无密钥快照回放', () => {
 
       const { session_id } = await runtime.sessions.create({ cwd: home, title: '回放门禁' })
       const { agent_id } = await runtime.agents.resume({ session_id })
-      const finished = new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('回放任务未在 5 秒内结束')), 5000)
-        const stop = runtime.watchSession(session_id, (event) => {
-          if (event.type !== 'turn/end') return
-          clearTimeout(timer)
-          stop()
-          resolve()
+      // turn/end 后还会异步写入检查点。等引擎空闲再 flush，避免销毁时仍有写入。
+      const status = runtime.agents.watch({ agent_id })
+      try {
+        const finished = new Promise<void>((resolve) => {
+          status.subscribe((event) => {
+            if (event.status === 'idle') resolve()
+          })
         })
-      })
-      await runtime.agents.followup({ agent_id, content: [{ type: 'text', text: '执行无密钥回放' }] })
-      await finished
+        await runtime.agents.followup({ agent_id, content: [{ type: 'text', text: '执行无密钥回放' }] })
+        await finished
+      } finally {
+        status.close()
+      }
       await runtime.sessions.flush({ session_id })
 
       const meta = await runtime.sessions.meta({ session_id })
       const events = loadLog(join(home, meta.header.log_path)).events
+      expect(events.find((event) => event.type === 'turn/end')).toMatchObject({ data: { reason: 'completed' } })
+      expect(events.some((event) => event.type === 'checkpoint/created')).toBe(true)
       expect(events.some((event) => event.type === 'request/header')).toBe(true)
       expect(events.some((event) => event.type === 'assistant/chunk')).toBe(true)
       expect(deriveMessages(runtime.sessions.sessionServiceFor(session_id).events())).toEqual([

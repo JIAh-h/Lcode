@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { SessionEvent, SessionService } from '@lcode/session'
@@ -89,7 +90,13 @@ export class LocalFileCheckpointService implements FileCheckpointService {
     const tracked = new Set(previous?.trackedPaths ?? [])
     const skipped: FileCheckpointSkipped[] = []
 
-    for (const path of changedPaths(input.session.events(), input.turn)) {
+    const realRoot = realWorkspaceRoot(workspaceRoot)
+    for (const changed of changedPaths(input.session.events(), input.turn)) {
+      // Windows 工具可能将工作区的 8.3 短名展开。只映射根目录，保留清单原有路径，
+      // 不对目标文件做 realpath，否则会跳过快照和恢复时的符号链接检查。
+      const path = realRoot !== workspaceRoot && inside(realRoot, changed)
+        ? absolute(resolve(workspaceRoot, relative(realRoot, changed)))
+        : changed
       if (!inside(workspaceRoot, path)) continue
       tracked.add(path)
       const snapshot = await this.snapshotFile(input.sessionId, path)
@@ -358,6 +365,13 @@ function manifestsRoot(home: string, sessionId: string): string { return join(ho
 function blobsRoot(home: string, sessionId: string): string { return join(home, 'checkpoints', sessionId, 'blobs') }
 function manifestPath(home: string, sessionId: string, checkpointId: string): string { return join(manifestsRoot(home, sessionId), `${checkpointId}.json`) }
 function absolute(path: string): string { return normalizePath(resolve(path)) }
+function realWorkspaceRoot(root: string): string {
+  try {
+    return normalizePath(realpathSync.native(root))
+  } catch {
+    return root
+  }
+}
 function inside(root: string, path: string): boolean { const value = relative(root, path); return value !== '' && value !== '..' && !value.startsWith('../') && !value.startsWith('..\\') && !isAbsolute(value) }
 function digest(bytes: Uint8Array): string { return createHash('sha256').update(bytes).digest('hex') }
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }

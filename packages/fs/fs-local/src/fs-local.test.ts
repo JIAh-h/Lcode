@@ -258,8 +258,12 @@ describe('stat / readdir', () => {
 describe('路径：相对工作区解析成绝对路径', () => {
   it('`..` 会被解析掉（上层仍须再做边界判定）', async () => {
     const r = await fs.write('../outside.txt', 'x')
-    // fs-local 只负责解析，**不负责拦**——"算不算工作区内"是接口层的事（20 §6.1）
-    expect(r.path).toBe(normalizePath(join(root, '..', 'outside.txt')))
+    /*
+     * 期望值也要走 canonicalPath：`os.tmpdir()` 在 Windows CI 上返回 8.3 短名
+     * （`C:/Users/RUNNER~1/...`），而 `fs.write` 返回的 `path` 已经 realpath 展开
+     * 成长名。直接拿 `join(root, '..')` 比会假红——那不是行为错，是基准不同。
+     */
+    expect(r.path).toBe(canonicalPath(normalizePath(join(root, '..', 'outside.txt'))))
     rmSync(join(root, '..', 'outside.txt'), { force: true })
   })
 })

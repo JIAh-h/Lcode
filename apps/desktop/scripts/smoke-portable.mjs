@@ -64,6 +64,7 @@ try {
   try {
     const cdp = await connect(second.port)
     try {
+      await waitForRenderer(cdp)
       const persisted = await cdp.eval(`(async () => ({
         models: await window.lcode.model.list(),
         defaultModel: await window.lcode.model.getDefault(),

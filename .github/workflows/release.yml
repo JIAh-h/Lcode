@@ -44,10 +44,16 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: 验证 pnpm 版本
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: 验证 pnpm 版本与发布标签
+        shell: pwsh
         run: |
-          pnpm --version
-          test "$(pnpm --version)" = "9.12.0"
+          if ((pnpm --version) -ne '9.12.0') { throw '需要 pnpm 9.12.0' }
+          $version = (Get-Content -Raw apps/desktop/package.json | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "标签与桌面版本 $version 不匹配" }
 
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
@@ -73,6 +79,9 @@ jobs:
       - name: 单元测试
         run: pnpm test
 
+      - name: 架构不变量检查
+        run: pnpm check:invariants
+
       - name: 依赖方向检查
         run: pnpm check:deps
 
@@ -85,21 +94,15 @@ jobs:
           # 存在时签名；不存在则跳过（产物未签名，用户需点「仍要运行」）
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm package:setup
-
-      # 只有配了证书才校验签名；没配时产物必然未签名，校验会失败
-      - name: 校验签名（仅配置证书时）
-        if: env.CSC_LINK != ''
-        run: node scripts/verify-signed.mjs
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-
-      - name: 列出产物
         shell: pwsh
         run: |
-          Get-ChildItem out -File | Where-Object { $_.Extension -in '.exe','.zip','.yml','.blockmap' } |
-            ForEach-Object { "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+          pnpm package:setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:CSC_LINK) { node scripts/verify-signed.mjs }
+
+      - name: 校验版本、安装包与更新清单
+        id: assets
+        run: node scripts/verify-release.mjs
 
       # ── 发布 ──
       # `latest.yml` 必须一起上传：electron-updater 靠它发现新版本，
@@ -107,9 +110,10 @@ jobs:
       - name: 上传到 GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           files: |
-            out/Lcode Setup *.exe
-            out/Lcode Setup *.exe.blockmap
+            out/${{ steps.assets.outputs.installer }}
+            out/${{ steps.assets.outputs.installer }}.blockmap
             out/latest.yml
             out/lcode-win32-x64.zip
           draft: false
@@ -120,15 +124,10 @@ jobs:
 
             | 文件 | 说明 |
             |---|---|
-            | `Lcode Setup <version>.exe` | **推荐**：安装器，支持自动更新 |
+            | `${{ steps.assets.outputs.installer }}` | **推荐**：Windows x64 安装器，支持自动更新 |
             | `lcode-win32-x64.zip` | 便携版，解压即用，**不支持自动更新** |
 
-            ### 首次运行可能看到「Windows 已保护你的电脑」
-
-            这是因为安装包未做代码签名（个人项目暂未购买证书）。点
-            **更多信息 → 仍要运行** 即可。
-
-            自动更新不受影响：已安装的用户会在下次启动时自动发现这个版本。
+            请从本仓库的 Release 下载。未签名的安装包可能触发 Windows SmartScreen 提示。
 
             ---
             自动生成的发版说明见下方。

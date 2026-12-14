@@ -81,7 +81,16 @@ interface WorkerReply {
 const readySettlers = new WeakMap<WorkerSession, { resolve: () => void; reject: (error: Error) => void }>()
 
 export function createSandboxedFs(options: SandboxedFsOptions): SandboxedFs {
-  const root = normalizePath(resolve(options.workspaceRoot))
+  /*
+   * **root 取真实路径**：与 `fs-worker.cjs` 里的 `resolveRoot()` 保持一致。
+   *
+   * 主进程拿到的 workspaceRoot 可能是 8.3 短名（Windows 的 `os.tmpdir()` 在 CI 上
+   * 就返回 `RUNNER~1`），而 worker 遍历文件系统得到的是长名。两侧基准不一致时
+   * `path.relative()` 会算出 `../..`，glob/grep 的路径全部错位。
+   *
+   * 用现成的 `canonicalPath`（内部已做 realpath + 回落），不再单独引 realpathSync。
+   */
+  const root = canonicalPath(resolve(options.workspaceRoot))
   let worker: WorkerSession | undefined
   let starting: Promise<WorkerSession | undefined> | undefined
   let requestId = 0

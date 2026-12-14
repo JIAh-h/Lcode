@@ -15,7 +15,29 @@ const path = require('node:path')
 const readline = require('node:readline')
 
 const normalizePath = (p) => p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/'
-const root = normalizePath(path.resolve(process.env.LCODE_FS_WORKSPACE || process.cwd()))
+
+/**
+ * **root 必须取真实路径（realpath），不能用未展开的路径。**
+ *
+ * 踩过的坑：Windows 的 `os.tmpdir()` 在 GitHub Actions 上返回 8.3 短名
+ * （`C:/Users/RUNNER~1/...`），而 `walk()` 遍历文件系统拿到的是长名
+ * （`C:/Users/runneradmin/...`）。两者字符串不相等，`path.relative(root, file)`
+ * 于是算出 `../../../../../runneradmin/...`——**glob 返回的路径全错**，
+ * 而且只有 CI 上复现（本地 tmpdir 通常是长名）。
+ *
+ * realpath 把短名展开成长名，与遍历结果对齐。解析失败时回落到原值：
+ * 沙箱里读不到父目录是可能的，那种情况下宁可保持原样也不要让 worker 起不来。
+ */
+function resolveRoot() {
+  const raw = path.resolve(process.env.LCODE_FS_WORKSPACE || process.cwd())
+  try {
+    return normalizePath(fs.realpathSync.native(raw))
+  } catch {
+    return normalizePath(raw)
+  }
+}
+
+const root = resolveRoot()
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'out', 'target'])
 const DEFAULT_READ_LIMIT = 2000
 const DEFAULT_MAX_RESULTS = 500

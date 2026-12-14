@@ -4,6 +4,9 @@ node_modules/
 # 构建产物
 dist/
 lib/
+!/scripts/lib/
+/scripts/lib/*
+!/scripts/lib/python.mjs
 *.tsbuildinfo
 coverage/
 bench/result.json

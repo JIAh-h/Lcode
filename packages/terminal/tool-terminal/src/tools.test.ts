@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createContext } from '@lcode/context'
 import { InMemoryToolRegistry } from '@lcode/tools'
@@ -60,7 +61,7 @@ describe('terminal tool', () => {
     const h = harness()
     const result = await run(h, { op: 'open', cwd: 'packages', ownerAgentId: 'agent-other' })
     expect(result).toMatchObject({ ok: true, value: { terminalId: 'term-1' } })
-    expect(h.opened).toEqual([{ ownerAgentId: 'agent-a', cwd: 'D:\\repo\\packages' }])
+    expect(h.opened).toEqual([{ ownerAgentId: 'agent-a', cwd: resolve('D:/repo', 'packages') }])
   })
 
   it('send/read/list 都以当前 agent 作为 owner，read 生成终端卡片输出', async () => {
