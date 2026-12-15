@@ -66,13 +66,14 @@ export function ReplayPage() {
     setRestoreMessage('')
     try {
       const result = await api.restoreCheckpoint({ session_id: sessionId, checkpoint_id: checkpoint.checkpointId })
-      setRestoreMessage(t('已恢复 {n} 个文件，移除 {m} 个后续文件。', { n: result.restoredPaths.length, m: result.removedPaths.length }))
+      const summary = t('已恢复 {n} 个文件，移除 {m} 个后续文件。', { n: result.restoredPaths.length, m: result.removedPaths.length })
+      setRestoreMessage(result.unrestoredPaths?.length ? summary + ' ' + result.unrestoredPaths.join('、') + ' ' + t('未能回退') : summary)
       const [opened, files] = await Promise.all([api.open(sessionId), api.fileCheckpoints({ session_id: sessionId })])
       setEvents(opened.events)
       setMeta(opened.meta)
       setFileCheckpoints(files)
-    } catch {
-      setRestoreMessage(t('恢复失败，工作区没有被标记为已恢复。'))
+    } catch (error) {
+      setRestoreMessage(error instanceof Error ? error.message : t('恢复失败，工作区没有被标记为已恢复。'))
     } finally {
       setRestoring(null)
     }

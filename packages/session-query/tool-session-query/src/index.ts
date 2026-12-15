@@ -32,7 +32,7 @@ export interface SessionSearchHit {
 }
 
 export interface SessionSearchDeps {
-  readonly search: (input: { readonly query: string; readonly limit?: number }) => Promise<readonly SessionSearchHit[]>
+  readonly search: (input: { readonly query: string; readonly limit?: number; readonly sessionId: string | undefined }) => Promise<readonly SessionSearchHit[]>
 }
 
 /**
@@ -93,7 +93,7 @@ export function createSessionSearchTool(deps: SessionSearchDeps): ToolDefinition
 
       const self = sessionIdOf(opts.scope)
       // 多取一些：排除自身后可能不够 limit 条
-      const raw = await deps.search({ query, limit: Math.min(limit * 2, 40) })
+      const raw = await deps.search({ query, limit: Math.min(limit * 2, 40), sessionId: self })
       const items = raw
         .filter((hit) => hit.session_id !== self)
         .slice(0, limit)

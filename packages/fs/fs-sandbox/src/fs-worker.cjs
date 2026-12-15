@@ -13,6 +13,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 const readline = require('node:readline')
+const { createHash } = require('node:crypto')
 
 const normalizePath = (p) => p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/'
 
@@ -180,6 +181,12 @@ async function read(msg) {
   }
 }
 
+// 私有 IPC 字段，由宿主剥离。限制传输量，超限时不提供自动回退依据。
+function undoEvidence(msg, before, after) {
+  if (!msg.capture || (before !== null && Buffer.byteLength(before) > 1_000_000)) return {}
+  return { undo: { before, afterHash: createHash('sha256').update(after).digest('hex') } }
+}
+
 async function write(msg) {
   const file = abs(msg.path)
   const created = !(await exists(file))
@@ -193,7 +200,7 @@ async function write(msg) {
   }
   try {
     if (msg.createDirs !== false) await fsp.mkdir(path.dirname(file), { recursive: true })
-    await fsp.writeFile(file, msg.data, 'utf8')
+    await fsp.writeFile(file, msg.data, { encoding: 'utf8', flag: created ? 'wx' : 'w' })
   } catch (error) {
     throw ioFailed(`写入失败：${file}`, error)
   }
@@ -201,6 +208,7 @@ async function write(msg) {
   return {
     path: file,
     bytesWritten: Buffer.byteLength(msg.data, 'utf8'),
+    ...undoEvidence(msg, created ? null : before, msg.data),
     created,
     hunks: [{ start: 1, end: oldLines.length, oldLines, newLines: linesOf(msg.data) }],
   }
@@ -233,7 +241,7 @@ async function edit(msg) {
   } catch (error) {
     throw ioFailed(`写入失败：${file}`, error)
   }
-  return { path: file, applied: hunks.length, hunks }
+  return { path: file, applied: hunks.length, hunks, ...undoEvidence(msg, text, next) }
 }
 
 async function glob(msg) {

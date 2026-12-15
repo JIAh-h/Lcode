@@ -159,13 +159,6 @@ export class TurnEngine {
   private pendingHaltReason: string | null = null;
   /** 当前在跑的轮的收尾通知 */
   private inflight: Promise<TurnEndReason> | null = null;
-  /**
-   * 本轮 `turn/start` 的时间戳，注入到工具 scope。
-   *
-   * `delete` 工具用它区分"删自己本轮的临时产物"与"删用户原有文件"：
-   * 前者不该出现在产物卡片里，后者必须可见。
-   */
-  private turnStartedAt: number | undefined = undefined;
   private cancellation: Promise<void> | null = null;
   private readonly idleWaiters: Array<() => void> = [];
   /** 最近一个被用户暂停、尚未被续跑的回合。 */
@@ -264,8 +257,8 @@ export class TurnEngine {
     const start = this.drainRunning ? 1 : 0;
     const index = this.queue.findIndex((item, offset) => offset >= start && item.id === queueId);
     if (index < 0) return false;
-    const [removed] = this.queue.splice(index, 1);
-    if (removed !== undefined) this.settleItem(removed, this.cancelledError());
+    const removed = this.queue.splice(index, 1)[0]!;
+    this.settleItem(removed, this.cancelledError());
     return true;
   }
 
@@ -280,8 +273,7 @@ export class TurnEngine {
     if (!this.drainRunning) return false;
     const index = this.queue.findIndex((item, offset) => offset > 0 && item.id === queueId);
     if (index < 0) return false;
-    const [item] = this.queue.splice(index, 1);
-    if (item === undefined) return false;
+    const item = this.queue.splice(index, 1)[0]!;
     this.steerQueue.push(item.input);
     // 立即引导：先打断当前步骤（正在跑的工具 / 正在流式生成的请求），
     // 剩余工具会在本步内补成“未执行”结果，插话在全部结果落盘后交付。
@@ -306,9 +298,9 @@ export class TurnEngine {
    * 判据只认**停滞**（重复调用 / 相同结果 / 连续失败），不认步数——
    * 大重构天然需要很多步，步数多不等于卡住。
    */
-  private handleLoopDiagnosis(session: SessionService, turn: number): void {
+  private handleLoopDiagnosis(session: SessionService, turn: number, from: number): void {
     try {
-      const diagnosis = diagnoseLoop(session.events());
+      const diagnosis = diagnoseLoop(session.events({ from }));
       if (diagnosis === undefined) return;
 
       void this.deps.ctx.emit("agent/loop-suspected", {
@@ -513,7 +505,7 @@ export class TurnEngine {
      * 不在这里另取 `Date.now()`——两者差几毫秒，会让"刚创建就删"的文件
      * 被判成旧文件。
      */
-    this.turnStartedAt = turnStart.time;
+    const turnStartedAt = turnStart.time;
     if (!item.continuation) {
       const userMsg = session.append({
         type: "user/message",
@@ -654,7 +646,6 @@ export class TurnEngine {
             // 失败的那一步也要闭合，日志里才不会留下一个没有终点的 step
             if (stepOpened) {
               session.append({ type: "step/end", data: { turn, step } });
-        this.handleLoopDiagnosis(session, turn);
               stepOpened = false;
             }
             step += 1;
@@ -694,9 +685,7 @@ export class TurnEngine {
         );
         if (toolUses.length === 0) break;
 
-        for (let index = 0; index < toolUses.length; index += 1) {
-          const block = toolUses[index];
-          if (block === undefined) continue;
+        for (const [index, block] of toolUses.entries()) {
           const raw =
             outcome.rawArgs.get(block.id) ?? JSON.stringify(block.input);
           const call: ToolCall = {
@@ -726,7 +715,7 @@ export class TurnEngine {
           const result = await this.executeTool(call, stepSignal, {
             sessionId: this.inner.sessionId,
             agentId: this.inner.id,
-            ...(this.turnStartedAt === undefined ? {} : { turnStartedAt: this.turnStartedAt }),
+            turnStartedAt,
           });
           // 「立即引导」打断本步：被中止的工具结果标记“用户打断”（整轮取消不走这里）
           const interruptedNow = stepAbort.signal.aborted && !signal.aborted;
@@ -769,9 +758,7 @@ export class TurnEngine {
            * 剩余工具不再执行，但必须为每个 tool_use 补一条配对结果
            * （消息结构要求 tool_use 后紧跟全部 tool_result），插话才能安全交付。
            */
-          for (let rest = index + 1; rest < toolUses.length; rest += 1) {
-            const skipped = toolUses[rest];
-            if (skipped === undefined) continue;
+          for (const skipped of toolUses.slice(index + 1)) {
             const skippedRaw = outcome.rawArgs.get(skipped.id) ?? JSON.stringify(skipped.input);
             const skippedCard = this.deps.ctx.get("tools").card?.(skipped.name);
             session.append({
@@ -785,13 +772,6 @@ export class TurnEngine {
                 ...(skippedCard === undefined ? {} : { card: skippedCard }),
               },
             });
-            const skippedResult: ToolResult = {
-              callId: skipped.id,
-              name: skipped.name,
-              ok: false,
-              error: { name: "LcodeError", code: ERROR_CODES.ET_ABORTED },
-              meta: freezeLossless({ interruptedByUser: true }),
-            };
             const skippedEvent = session.append({
               type: "tool/result",
               data: {
@@ -803,8 +783,8 @@ export class TurnEngine {
                   content: SKIPPED_TOOL_TEXT,
                   isError: true,
                 },
-                ...(skippedResult.error !== undefined ? { error: skippedResult.error } : {}),
-                ...(skippedResult.meta !== undefined ? { meta: skippedResult.meta } : {}),
+                error: { name: "LcodeError", code: ERROR_CODES.ET_ABORTED },
+                meta: freezeLossless({ interruptedByUser: true }),
               },
             });
             await this.deps.ctx.emit('agent/tool-result-appended', {
@@ -819,6 +799,8 @@ export class TurnEngine {
           break;
         }
         if (reason === "cancelled") break;
+        // 停滞取决于刚落盘的工具结果。网络重试没有新结果，用户打断也不计作失败。
+        if (!stepAbort.signal.aborted) this.handleLoopDiagnosis(session, turn, turnStart.seq);
       }
     } catch (err) {
       // L3：不吞。取消以外的异常 → 轮终态 error + 向发起方再抛

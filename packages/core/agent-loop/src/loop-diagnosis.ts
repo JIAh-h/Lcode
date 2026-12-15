@@ -93,7 +93,7 @@ export function diagnoseLoop(events: readonly SessionEvent[]): LoopDiagnosis | u
     calls.push({ name: data.name, args: safeStringify(data.arguments) })
   }
   const tailRepeat = countTailRepeat(calls)
-  if (tailRepeat.count >= REPEAT_NOTICE) {
+  if (tailRepeat !== undefined && tailRepeat.count >= REPEAT_NOTICE) {
     const severity: LoopSeverity =
       tailRepeat.count >= REPEAT_HALT ? 'halt' : tailRepeat.count >= REPEAT_STEER ? 'steer' : 'notice'
     return {
@@ -101,8 +101,8 @@ export function diagnoseLoop(events: readonly SessionEvent[]): LoopDiagnosis | u
       turn: lastTurn,
       severity,
       count: tailRepeat.count,
-      detail: `同一调用连续重复 ${tailRepeat.count} 次：${tailRepeat.name ?? '?'}`,
-      ...(tailRepeat.name === undefined ? {} : { tool: tailRepeat.name }),
+      detail: `同一调用连续重复 ${tailRepeat.count} 次：${tailRepeat.name}`,
+      tool: tailRepeat.name,
     }
   }
 
@@ -161,11 +161,10 @@ function lastTurnOf(events: readonly SessionEvent[]): number | undefined {
 /** 数一数末尾连续多少个相同的调用。 */
 function countTailRepeat(calls: readonly { name: string; args: string }[]): {
   readonly count: number
-  readonly name?: string | undefined
-} {
-  if (calls.length === 0) return { count: 0 }
+  readonly name: string
+} | undefined {
   const last = calls[calls.length - 1]
-  if (last === undefined) return { count: 0 }
+  if (last === undefined) return undefined
   let count = 1
   for (let index = calls.length - 2; index >= 0; index -= 1) {
     const item = calls[index]

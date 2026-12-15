@@ -106,6 +106,13 @@ export interface FsMutationAccess {
   readonly callId: string
 }
 
+/** 仅供宿主保存回退依据，原文不可放入工具结果。null 表示独占创建。 */
+export type FsMutationRecorder = (access: FsMutationAccess, change: {
+  readonly path: string
+  readonly before: string | null
+  readonly afterHash: string
+}) => Promise<void>
+
 /** 策略层签发给文件 Provider 的精确一次性写入许可。 */
 export interface FsMutationGrant extends FsMutationAccess {
   readonly paths: readonly string[]

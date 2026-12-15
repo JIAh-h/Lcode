@@ -20,6 +20,12 @@ function ctxWith(value: unknown): Context {
 }
 
 describe('bundle 过滤（配置驱动的内置能力开关）', () => {
+  it('直接读宿主配置，设置服务异常时仍可启动', () => {
+    expect(applyBundleFilter(ctxWith(['b']), profile).removed).toEqual(['b'])
+    const broken = { has: () => true, get: () => { throw new Error('settings unavailable') } } as unknown as Context
+    expect(applyBundleFilter(broken, profile).profile).toBe(profile)
+  })
+
   it('没配置时原样返回，且返回同一个 profile 对象（零开销）', () => {
     const result = filterProfile(profile, [])
     expect(result.removed).toEqual([])

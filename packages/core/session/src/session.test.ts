@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { asSessionId, ERROR_CODES, LcodeErrorImpl } from '@lcode/util'
 import { InMemorySessionStore } from './session.ts'
-import { deriveEventMessage, deriveSurfaceItems } from './surface.ts'
+import { deriveEventMessage, deriveSurfaceItems, withoutRewoundTurns } from './surface.ts'
 import { deriveRequestItems, deriveTurnMarkers } from './projection.ts'
 import type { SessionEvent } from './types.ts'
 
@@ -260,6 +260,42 @@ describe('上下文轮次标记与压缩撤销', () => {
     const items = deriveRequestItems(store.events())
     expect(items.map((item) => item.sourceSeq)).toEqual([4])
     expect(deriveTurnMarkers(store.events()).get(0)).toEqual({ muted: true, pinned: false })
+  })
+
+  it('反复编辑同一位置只隐藏对应的旧轮次，原始时间线可审计', () => {
+    const store = makeStore()
+    store.append({ type: 'user/message', data: { role: 'user', content: 'retain' } })
+    for (const text of ['v1', 'v2']) {
+      const user = store.append({ type: 'user/message', data: { role: 'user', content: text } })
+      store.append({ type: 'tool/call', data: { turn: 1, step: 1, name: 'read', callId: text, arguments: '{}' } })
+      store.append({
+        type: 'session/rewound',
+        data: { toSeq: user.seq, discarded: 2, restoredPaths: [], removedPaths: [], unrestoredPaths: [] },
+        surfaceOp: { op: 'replace', start: 1, end: 2 },
+      })
+    }
+    store.append({ type: 'user/message', data: { role: 'user', content: 'v3' } })
+    const log = store.events()
+    expect(deriveRequestItems(log).map(item => item.message.content)).toEqual(['retain', 'v3'])
+    expect(deriveSurfaceItems(log).map(item => item.hidden)).toEqual([false, true, true, false])
+    expect(withoutRewoundTurns(log).some(event => event.type === 'tool/call')).toBe(false)
+    expect(withoutRewoundTurns(log.slice(4)).at(-1)?.seq).toBe(7)
+    expect(log.filter(event => event.type === 'tool/call')).toHaveLength(2)
+  })
+
+  it('恢复越界和引用缺失事件时拒绝生成错误的历史', () => {
+    const store = makeStore()
+    const op = { op: 'restore' as const, start: 0, eventSeqs: [99] }
+    const input = {
+      type: 'compaction/undo' as const,
+      data: { compactionId: 'id', summarySeq: 0, restoredSeqs: [99] },
+      surfaceOp: op,
+    }
+    expect(() => store.append(input)).toThrow(RangeError)
+    const invalid = { ...input, seq: 1, time: 1 } as SessionEvent
+    expect(() => deriveSurfaceItems([invalid])).toThrow(/越界/)
+    const summary = store.append({ type: 'user/message', data: { role: 'user', content: 'summary' } })
+    expect(() => deriveSurfaceItems([summary, invalid])).toThrow(/不存在/)
   })
 
   it('restore surfaceOp 把摘要换回原文，并保持表面计数正确', () => {

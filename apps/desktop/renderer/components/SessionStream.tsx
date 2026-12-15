@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
-import { deriveVisibleSurfaceItems } from '@lcode/session'
+import { deriveVisibleSurfaceItems, withoutRewoundTurns } from '@lcode/session'
 import type { SessionEvent, ModelMessage, ContentBlock } from '@lcode/session'
 import { attachmentBridge, notifySessionChanged } from '../store/sessionBridge.ts'
 import { t } from '../i18n/index.ts'
@@ -983,7 +983,7 @@ export function SessionStream({
     }
   }, [events])
   const timeline = useMemo(
-    () => events.filter((event) =>
+    () => withoutRewoundTurns(events).filter((event) =>
       (event.type === 'user/message' && !isSummaryText(blocksToText(event.data.content))) ||
       event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'approval/asked'),
     [events],
@@ -1238,7 +1238,7 @@ export function SessionStream({
         setDraft('')
         setEditSeed({ attachments: [], images: [], skills: [] })
         if (result.rewind.unrestored.length > 0) {
-          toast(t('有 {n} 个文件无法回退，已请模型重新生成', { n: result.rewind.unrestored.length }))
+          toast(t('有 {n} 个文件无法安全回退，已保留当前内容', { n: result.rewind.unrestored.length }))
         } else if (result.rewind.restored.length > 0 || result.rewind.removed.length > 0) {
           toast(t('已撤回上一轮的文件改动'))
         }
@@ -1249,7 +1249,7 @@ export function SessionStream({
       })
       .finally(() => {
         setSendingEdit(false)
-        // 截断可能已经发生（哪怕后续发送失败）：重新 open 一次，内存里别留着旧轮次
+        // 发送失败时撤回标记也可能已经落盘，重新读取可见轮次。
         onRewound?.()
         setReloadEpoch((n) => n + 1)
       })
@@ -1266,7 +1266,7 @@ export function SessionStream({
         toast(err instanceof Error ? err.message : t('重试失败'))
       })
       .finally(() => {
-        // 截断可能已经发生（哪怕后续发送失败）：重新 open，内存里别留着旧轮次
+        // 撤回标记可能已经落盘，重新读取可见轮次。
         onRewound?.()
         setReloadEpoch((n) => n + 1)
       })

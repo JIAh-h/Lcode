@@ -72,7 +72,9 @@ describe('写入与索引', () => {
   it('写入分片后自动生成索引', () => {
     writeShard({ root, type: 'project', content: '项目用 pnpm', projectSlug: 'lcode', now: NOW })
     expect(existsSync(join(root, MEMORY_INDEX))).toBe(true)
-    const index = readIndex(root)
+    expect(readIndex(root)).not.toContain('项目用 pnpm')
+    expect(readIndex(root, 'other')).not.toContain('项目用 pnpm')
+    const index = readIndex(root, 'lcode')
     expect(index).toContain('项目用 pnpm')
     expect(index).toContain('project/lcode/')
   })

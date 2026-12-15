@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import type { EpochHeader, ModelMessage, SessionEvent, SessionRole, SessionService, StreamChunk, ToolResultMessage } from '@lcode/session'
-import { InMemorySessionStore, deriveMessages } from '@lcode/session'
+import { InMemorySessionStore, deriveMessages, deriveVisibleSurfaceItems } from '@lcode/session'
 import type { EventFrame, JsonlSessionPersistence, LoadedLog } from '@lcode/session-persistence-jsonl'
 import {
   applyRetention,
@@ -18,7 +18,6 @@ import {
   listSessionFiles,
   loadLog,
   loadLogWithSpans,
-  packFrames,
   planRecovery,
   writeFileAtomicSync,
 } from '@lcode/session-persistence-jsonl'
@@ -763,29 +762,13 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
   }
 
   /**
-   * 就地回退到某条用户消息之前（「编辑后重发」的日志侧；与 `fork` 相对）。
-   *
-   * fork 保全长历史、另起一个新会话；rewind 改的是**这个会话自己的**权威日志，
-   * 所以一次调用必须同时落下三层状态，漏掉任何一层都会让人读到已经删掉的那一轮：
-   *
-   * ```
-   * ① JSONL 文件      截断重写（原子 tmp→rename，22 §4.3），seq 天然连续
-   * ② 进程内内存镜像   换掉整只 store —— 引擎持有的是 store 本体，不是快照
-   * ③ SQLite 投影     重开写句柄 + flush：投影是整会话替换，被删的那段随之消失
-   * ```
-   *
-   * ①必须在②之前、且夹着一次 `flush` + `close`：write-behind 里还有待写事件时
-   * 直接重写文件，那些事件会在下一次批写时被追加到已截断的文件尾部——那才是真损坏。
-   *
-   * 切点判据与 `fork` 同一条（前缀里不能有未闭合的轮），外加一条产品约束：
-   * 只能回退到一条 `user/message` 之前——"重发"的语义就是"这句话重新说过一遍"。
+   * 编辑重发只追加表面操作。回放仍能使用当时的日志前缀，历史 seq 不会复用。
    */
   async rewind(input: RewindSessionInput): Promise<RewindSessionResult> {
     const sessionId = input.session_id
     const target = input.to_seq
     if (!Number.isInteger(target) || target < 0) throw invalidParams(`to_seq 非法：${target}`)
 
-    // ensureOpen：归档件在这一步被还原成 `.jsonl`，之后的重写才有一个可续写的活文件
     const session = await this.ensureOpen(sessionId)
     const events = session.store.events()
     if (target > events.length) throw forkBoundary(`切点越界：${target}，日志长度 ${events.length}`)
@@ -794,9 +777,7 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
     }
 
     /*
-     * 真正的截断点在这个提问所属轮的 `turn/start` **之前**，而不是紧贴用户消息：
-     * 用户消息排在 turn/start 之后，切在它前面会留下一个没有终点的空轮
-     * （`isSafeForkBoundary` 会拒绝，投影也会看到一个坏日志）。
+     * 用整轮边界校验提问，按当前可见表面的坐标执行撤回。
      */
     let cut = -1
     for (let index = target - 1; index >= 0; index -= 1) {
@@ -816,33 +797,18 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
     const prefix = events.slice(0, cut)
     if (!isSafeForkBoundary(prefix)) throw forkBoundary(`切点 ${cut} 落在未闭合的轮内`)
 
-    const id = asSessionId(sessionId)
-    await this.persistence.flush(id)
-    const file = this.persistence.filePathOf(sessionId) ?? findSessionFile(this.home, sessionId)
-    if (file === null) throw notFound(sessionId)
-    await this.persistence.close(id)
-
-    const loaded = loadLog(file)
-    if (cut > loaded.events.length) {
-      throw forkBoundary(`切点越界：${cut}，磁盘日志长度 ${loaded.events.length}`)
-    }
-    const frames = loaded.events.slice(0, cut)
-    writeFileAtomicSync(file, encodeJsonl(packFrames(loaded.header, frames)))
-
-    this.sessions.delete(sessionId)
-    const store = new InMemorySessionStore(id)
-    if (frames.length > 0) store.appendMany(frames.map((frame) => toEventInput(frame)))
-    this.sessions.set(sessionId, { store, cwd: loaded.header.cwd })
-
-    await this.persistence.open(id, loaded.header.cwd === null ? {} : { cwd: loaded.header.cwd })
-    await this.persistence.flush(id)
-    await this.index.drain()
-
-    return {
-      session_id: sessionId,
-      last_seq: store.length - 1,
-      discarded: loaded.events.length - frames.length,
-    }
+    if (!isSafeForkBoundary(events)) throw forkBoundary('执行中的会话不能回退')
+    const visible = deriveVisibleSurfaceItems(events)
+    const start = visible.findIndex(item => item.sourceSeq === target)
+    if (start < 0) throw invalidParams('目标问题已经撤回或被压缩，无法直接编辑')
+    const discarded = events.length - cut
+    const marker = this.sessionServiceFor(sessionId).append({
+      type: 'session/rewound',
+      data: { toSeq: target, discarded, restoredPaths: [], removedPaths: [], unrestoredPaths: [] },
+      surfaceOp: { op: 'replace', start, end: visible.length },
+    })
+    await this.flush({ session_id: sessionId })
+    return { session_id: sessionId, last_seq: marker.seq, discarded }
   }
 
   async append(input: AppendEventInput): Promise<SessionEvent> {
@@ -1089,6 +1055,8 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
     // 去重前多取一些，避免一个会话的多条命中占满配额
     const hits = searchMessages(db, query, {
       limit: Math.min(limit * 5, 200),
+      workspace: input.workspace === undefined ? undefined : normalizePath(input.workspace),
+      excludeSessionId: input.exclude_session_id,
       ...(input.include_deleted === true ? { includeDeleted: true } : {}),
     })
     const lookup = db.prepare(

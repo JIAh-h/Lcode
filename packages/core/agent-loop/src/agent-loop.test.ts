@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { InMemoryAgentStore } from "@lcode/agent";
 import type { AgentHandle } from "@lcode/agent";
 import { InMemoryAgentDefaultModelService } from "@lcode/agent-default-model";
@@ -15,6 +15,7 @@ import type { ToolDefinition } from "@lcode/tools";
 import { ERROR_CODES, LcodeErrorImpl, asAgentId, asSessionId } from "@lcode/util";
 import { createAgentLoop } from "./agent-loop.ts";
 import { TurnEngine } from "./engine.ts";
+import { REPEAT_HALT } from "./loop-diagnosis.ts";
 import type { CapturedRequest } from "./agent-loop.ts";
 
 // ─────────── 夹具 ───────────
@@ -161,6 +162,68 @@ const typesOf = (events: readonly { type: string }[]): string[] =>
 // ─────────── 用例 ───────────
 
 describe("批次③ · 无密钥跑通一次循环", () => {
+  it("重复工具调用经过提醒后自动暂停，用户可以继续执行", async () => {
+    const repeats = Array.from({ length: REPEAT_HALT }, (_, step): ReplayScript => ({
+      provider: "replay",
+      chunks: [{ type: "done", message: { role: "assistant", content: [
+        { type: "tool_use", id: "repeat-" + step, name: "echo", input: { text: "same" } },
+      ] } }],
+    }));
+    const h = await makeHarness([...repeats, textScript("换一种方法")]);
+    h.registry.register(echoTool);
+    const handle = await h.loop.create({ sessionId: asSessionId("s1"), id: asAgentId("a1") });
+    await handle.followup({ kind: "text", text: "开始" });
+    const events = h.session.events();
+    expect(events.filter(event => event.type === "tool/result")).toHaveLength(REPEAT_HALT);
+    expect(deriveMessages(events).some(message => String(message.content).includes("系统提醒"))).toBe(true);
+    expect(events.at(-1)).toMatchObject({ type: "turn/end", data: { reason: "cancelled", detail: expect.stringContaining("停滞") } });
+    await handle.followup({ kind: "text", text: "请调整方法" });
+    expect(h.session.events().at(-1)).toMatchObject({ type: "turn/end", data: { reason: "completed" } });
+  });
+
+  it("诊断器读取日志失败时仍交付已执行工具的结果", async () => {
+    const h = await makeHarness([toolScript, textScript("ok")]);
+    h.registry.register(echoTool);
+    h.ctx.on("agent/tool-result-appended", () => {
+      vi.spyOn(h.session, "events").mockImplementationOnce(() => { throw new Error("diagnosis unavailable"); });
+    });
+    const handle = await h.loop.create({ sessionId: asSessionId("s1"), id: asAgentId("a1") });
+    await handle.followup({ kind: "text", text: "开始" });
+    expect(h.session.events().at(-1)).toMatchObject({ type: "turn/end", data: { reason: "completed" } });
+  });
+
+  it("恢复链抛错保留原始异常，反复请求恢复时有明确上限", async () => {
+    for (const broken of [true, false]) {
+      const h = await makeHarness([]);
+      let attempts = 0;
+      h.ctx.on("agent/request-error", (async () => {
+        attempts++;
+        if (broken) throw new Error("secondary error");
+        return { retry: true };
+      }) as never);
+      const handle = await h.loop.create({ sessionId: asSessionId("s1"), id: asAgentId("a1") });
+      await expect(handle.followup({ kind: "text", text: "开始" })).rejects.toThrow(/回放脚本已耗尽/);
+      expect(attempts).toBe(broken ? 1 : 2);
+      expect(h.session.events().filter(e => e.type === "request/header")).toHaveLength(broken ? 1 : 3);
+    }
+  });
+
+  it("刚开始步骤就取消时不发送请求，终态写入失败时仍能回到空闲", async () => {
+    const h = await makeHarness(textScript("unused"));
+    const handle = await h.loop.create({ sessionId: asSessionId("s1"), id: asAgentId("a1") });
+    const append = h.session.append.bind(h.session);
+    vi.spyOn(h.session, "append").mockImplementation((event) => {
+      if (event.type === "turn/end") throw new Error("session closed");
+      return append(event);
+    });
+    h.session.onEvent(event => {
+      if (event.type === "step/start") void handle.cancel("user");
+    });
+    await handle.followup({ kind: "text", text: "开始" });
+    expect(h.session.events().some(e => e.type === "request/header")).toBe(false);
+    expect(handle.status).toBe("idle");
+  });
+
   it("纯文本轮：完整事件序列 + turn/end(completed)", async () => {
     const h = await makeHarness(textScript("你好"));
     const handle = await h.loop.create({
@@ -713,6 +776,34 @@ describe("批次③ · 无密钥跑通一次循环", () => {
     expect(h.session.events().filter((event) => event.type === "turn/start")).toHaveLength(2);
   });
 
+  it("排队消息立即引导时，工具缺少流式参数也能补齐配对并保留卡片类型", async () => {
+    const script: ReplayScript = {
+      provider: "replay",
+      chunks: [{ type: "done", message: { role: "assistant", content: [
+        { type: "tool_use", id: "first", name: "echo", input: { text: "1" } },
+        { type: "tool_use", id: "rest", name: "echo", input: { text: "2" } },
+      ] } }],
+    };
+    const h = await makeHarness([script, textScript("ok")]);
+    h.registry.register({ ...echoTool, card: "generic" });
+    const handle = await h.loop.create({ sessionId: asSessionId("s1"), id: asAgentId("a1") });
+    const run = vi.spyOn(h.registry, "execute").mockImplementationOnce(async call => {
+      const { queueId } = handle.enqueue({ kind: "text", text: "先暂停工具" });
+      handle.guideQueued(queueId, "interrupt");
+      return { callId: call.callId, name: call.name, ok: false, meta: null };
+    });
+    await handle.followup({ kind: "text", text: "执行" });
+    expect(run).toHaveBeenCalledOnce();
+    const events = h.session.events();
+    expect(events.find(event => event.type === "tool/call" && event.data.callId === "rest")).toMatchObject({
+      data: { card: "generic", arguments: JSON.stringify({ text: "2" }) },
+    });
+    expect(events.filter(event => event.type === "tool/result")).toMatchObject([
+      { data: { meta: { interruptedByUser: true } } }, { data: { meta: { interruptedByUser: true } } },
+    ]);
+    expect(deriveMessages(events).some(message => message.content === "先暂停工具")).toBe(true);
+  });
+
   it("立即引导：打断正在执行的工具，剩余工具补“未执行”，插话在全部结果后交付", async () => {
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => {
@@ -917,11 +1008,21 @@ describe("批次③ · 无密钥跑通一次循环", () => {
     );
     expect(engine.status).toBe("idle");
     expect(handle.status).toBe("idle");
+    expect(handle.queued()).toEqual([]);
+    expect(handle.clearQueued()).toBe(0);
+    expect(handle.removeQueued("missing")).toBe(false);
+    expect(handle.guideQueued("missing")).toBe(false);
+    expect(handle.editQueued("missing", { kind: "text", text: "ignored" })).toBe(false);
     await expect(engine.resumeTurn()).resolves.toBe(false);
     await expect((engine as unknown as { waitForIdle: () => Promise<void> }).waitForIdle()).resolves.toBeUndefined();
 
     const first = handle.followup({ kind: "text", text: "第一轮" });
     await startedPromise;
+    expect(handle.guideQueued("missing")).toBe(false);
+    const removed = handle.enqueue({ kind: "text", text: "删除这一条" });
+    expect(handle.removeQueued(removed.queueId)).toBe(true);
+    handle.enqueue({ kind: "text", text: "清除这条" });
+    expect(handle.clearQueued()).toBe(1);
     const queued = handle.enqueue({ kind: "text", text: "排队输入" });
     expect(queued).toMatchObject({ accepted: true, queueId: expect.any(String), seq: h.session.length });
     expect(handle.queued()).toEqual([{ queueId: queued.queueId, input: { kind: "text", text: "排队输入" } }]);
@@ -1268,11 +1369,13 @@ describe("技能上下文生命周期", () => {
       content: [
         { type: "text", text: "第二问带图" },
         { type: "image-ref", mediaType: "image/png", hash: "b".repeat(64), bytes: 9 },
+        { type: "image-ref", mediaType: "image/png", hash: "c".repeat(64), bytes: 9 },
       ],
     });
 
     expect(JSON.stringify(captures[1]!.messages)).not.toContain("这是会被屏蔽的第一问");
     expect(JSON.stringify(captures[1]!.messages)).toContain('"type":"image"');
     expect(JSON.stringify(captures[1]!.messages)).toContain("BASE64DATA");
+    expect(JSON.stringify(captures[1]!.messages)).toContain("图片附件缺失：cccccccccccc");
   });
 });

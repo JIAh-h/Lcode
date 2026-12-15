@@ -11,6 +11,7 @@ export type {
   FsMutationAccess,
   FsMutationAuthority,
   FsMutationGrant,
+  FsMutationRecorder,
   FsReadOpts,
   FsReadResult,
   FsRemoveResult,

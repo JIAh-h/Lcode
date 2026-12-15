@@ -12,6 +12,17 @@ function registry(): ToolRegistry {
 }
 
 describe('InMemorySystemPromptService', () => {
+  it('同优先级上下文保持注册顺序，工具收窄依次生效', async () => {
+    const service = createSystemPromptService(registry())
+    service.context('first', () => 'A', { order: 1 })
+    service.context('second', () => 'B', { order: 1 })
+    service.tools(['read'])
+    service.tools(all => all.filter(tool => tool.name === 'write'))
+    const request = await service.assemble({})
+    expect(request.system).toBe('A\n\nB')
+    expect(request.tools).toEqual([])
+  })
+
   it('按顺序组装静态段落、动态上下文和变量', async () => {
     const service = createSystemPromptService(registry())
     const removeBase = service.section('base', 'Hello {{name}}', { order: 2 })

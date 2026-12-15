@@ -13,6 +13,23 @@ export interface FileCheckpointSkipped {
   readonly reason: 'missing' | 'binary' | 'too-large' | 'symlink' | 'unreadable'
 }
 
+interface CheckpointChange {
+  readonly path: string
+  /** 只有成功的独占创建才允许 null。缺失字段表示不可自动恢复。 */
+  readonly before?: string | null
+  readonly after?: string
+}
+
+interface RecordedMutation {
+  readonly sessionId: string
+  readonly session: SessionService
+  readonly workspaceRoot: string
+  readonly callId: string
+  readonly path: string
+  readonly before: string | null
+  readonly afterHash: string
+}
+
 export interface FileCheckpoint {
   readonly checkpointId: string
   readonly sessionId: string
@@ -22,11 +39,18 @@ export interface FileCheckpoint {
   readonly createdAt: number
   readonly files: readonly { readonly path: string; readonly blob: string; readonly bytes: number }[]
   readonly trackedPaths: readonly string[]
+  /** 本轮实际触及的路径。旧版检查点缺少此字段。 */
+  readonly changes?: readonly CheckpointChange[]
   readonly partial: boolean
   readonly skipped: readonly FileCheckpointSkipped[]
 }
 
 export interface FileCheckpointRestoreInput {
+  /** 编辑重发只撤销被选中的这一轮，包括没有上一个检查点的第一轮。 */
+  readonly undoTurn?: boolean
+  readonly affectedPaths?: readonly string[]
+  /** 预检全部通过后、修改文件前提交会话撤回标记。回调失败时不动工作区。 */
+  readonly beforeApply?: () => Promise<void>
   readonly sessionId: string
   readonly workspaceRoot: string
   readonly session: SessionService
@@ -37,7 +61,7 @@ export interface FileCheckpointRestoreInput {
    *
    * 为什么需要它：编辑后重发要"把这一轮撤销干净"，但二进制/超大/符号链接文件
    * 从来没有备份。此时**什么都不动**远好过把它们删掉——删了就是真的丢数据，
-   * 而不删只是回到一个不完美但可继续的状态，模型下一轮会重新生成并告知用户。
+   * 保留无法证明安全的路径并通知用户。
    */
   readonly allowPartial?: boolean | undefined
 }
@@ -50,11 +74,12 @@ export interface FileCheckpointRestoreResult {
 }
 
 export interface FileCheckpointService {
+  recordChange(input: RecordedMutation): Promise<void>
   capture(input: { readonly sessionId: string; readonly workspaceRoot: string; readonly session: SessionService; readonly turn: number; readonly endSeq: number }): Promise<FileCheckpoint>
   list(sessionId: string): Promise<readonly FileCheckpoint[]>
   restore(input: FileCheckpointRestoreInput): Promise<FileCheckpointRestoreResult>
   /**
-   * 丢弃落在 `fromSeq` 及之后的检查点（编辑后重发会删掉一轮，它的快照不能再参与
+   * 丢弃落在 `fromSeq` 及之后的检查点（编辑后重发会隐藏一轮，它的快照不能再参与
    * "最新状态"的计算——否则下一次 capture 会把已经撤回的改动当成基线继承下来）。
    */
   discardFrom(sessionId: string, fromSeq: number): Promise<number>
@@ -70,7 +95,7 @@ export interface LocalFileCheckpointOptions {
  * P6-01 文件检查点。
  *
  * 它只追踪本轮成功 `write/edit` 的工具结果，绝不扫盘或猜测用户手改的文件。每个
- * manifest 都是已跟踪路径的完整状态，因此恢复旧检查点可以准确移除后续新建文件。
+ * manifest 区分历史跟踪路径和本轮实际变更。未跟踪过的文件也可能早已存在。
  */
 export class LocalFileCheckpointService implements FileCheckpointService {
   private readonly maxFileBytes: number
@@ -79,6 +104,27 @@ export class LocalFileCheckpointService implements FileCheckpointService {
   constructor(private readonly options: LocalFileCheckpointOptions) {
     this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
     this.now = options.now ?? nowEpochMs
+  }
+
+  async recordChange(input: RecordedMutation): Promise<void> {
+    assertSessionId(input.sessionId)
+    const workspace = absolute(input.workspaceRoot)
+    const path = mapWorkspacePath(workspace, realWorkspaceRoot(workspace), absolute(input.path))
+    if (!inside(workspace, path) || !validHash(input.afterHash)) return
+    let before: string | null = null
+    if (input.before !== null) {
+      // Provider 以 UTF-8 读取。出现替换字符时无法证明原字节，宁可不自动回退。
+      if (input.before.includes('\uFFFD') || Buffer.byteLength(input.before) > this.maxFileBytes) return
+      const bytes = Buffer.from(input.before)
+      if (!isUtf8Text(bytes)) return
+      try {
+        before = await this.saveBlob(input.sessionId, bytes)
+      } catch {
+        // 写操作已成功。缺少备份时让本轮检查点标记不可恢复，避免模型重试写入。
+        return
+      }
+    }
+    input.session.append({ type: 'checkpoint/change', data: { callId: input.callId, path, before, after: input.afterHash } })
   }
 
   async capture(input: { readonly sessionId: string; readonly workspaceRoot: string; readonly session: SessionService; readonly turn: number; readonly endSeq: number }): Promise<FileCheckpoint> {
@@ -91,15 +137,13 @@ export class LocalFileCheckpointService implements FileCheckpointService {
     const skipped: FileCheckpointSkipped[] = []
 
     const realRoot = realWorkspaceRoot(workspaceRoot)
-    for (const changed of changedPaths(input.session.events(), input.turn)) {
-      // Windows 工具可能将工作区的 8.3 短名展开。只映射根目录，保留清单原有路径，
-      // 不对目标文件做 realpath，否则会跳过快照和恢复时的符号链接检查。
-      const path = realRoot !== workspaceRoot && inside(realRoot, changed)
-        ? absolute(resolve(workspaceRoot, relative(realRoot, changed)))
-        : changed
-      if (!inside(workspaceRoot, path)) continue
+    const changes: CheckpointChange[] = []
+    const turnChanges = collectChanges(input.session.events(), input.turn, workspaceRoot, realRoot)
+    for (const change of turnChanges) {
+      const { path } = change
       tracked.add(path)
       const snapshot = await this.snapshotFile(input.sessionId, path)
+      changes.push(snapshot.kind === 'file' && change.after === snapshot.file.blob ? change : { path })
       if (snapshot.kind === 'file') files.set(path, snapshot.file)
       else if (snapshot.kind === 'missing') files.delete(path)
       else skipped.push({ path, reason: snapshot.reason })
@@ -114,6 +158,7 @@ export class LocalFileCheckpointService implements FileCheckpointService {
       createdAt: this.now(),
       files: [...files.values()].sort(byPath),
       trackedPaths: [...tracked].sort(),
+      changes,
       partial: skipped.length > 0,
       skipped: skipped.sort(byPath),
     }
@@ -150,62 +195,74 @@ export class LocalFileCheckpointService implements FileCheckpointService {
       throw conflict('该检查点含二进制、大文件、符号链接或不可读文件，无法保证完整恢复。')
     }
 
-    const all = await this.list(input.sessionId)
-    const tracked = new Set(all.flatMap((entry) => entry.trackedPaths))
-    const expected = new Map(checkpoint.files.map((file) => [file.path, file]))
-    const restorePaths = [...expected.keys()].sort()
-    /*
-     * 没有任何备份的路径：尽力回退时**不删也不改**，只如实报出去。
-     *
-     * `restore` 的删除逻辑原本会把"后面几轮 tracked、但目标检查点里没有"的路径都当
-     * "后来新建的文件"删掉——对二进制/超大/符号链接文件来说那是无备份的删除。
-     * 回退到旧轮次时，"删得干净"必须让位于"不丢数据"。
-     */
-    const unrestorable = new Set(
-      all
-        .filter((entry) => entry.endSeq >= checkpoint.endSeq)
-        .flatMap((entry) => entry.skipped.map((skip) => skip.path)),
-    )
-    const removePaths = [...tracked].filter((path) => !expected.has(path) && !unrestorable.has(path)).sort()
-    const unrestoredPaths = [...tracked].filter((path) => !expected.has(path) && unrestorable.has(path)).sort()
-
-    // 所有路径和 blob 先验证完，再触碰工作区；失败不会留下“已写了一半”的事件记录。
-    const contents = new Map<string, Buffer>()
-    for (const [path, file] of expected) {
-      if (!inside(workspaceRoot, path)) throw conflict(`检查点包含工作区外路径：${path}`)
-      const bytes = await this.readBlob(input.sessionId, file.blob)
-      if (bytes.length !== file.bytes || digest(bytes) !== file.blob) throw conflict(`检查点文件校验失败：${path}`)
-      await assertSafeDestination(workspaceRoot, path)
-      contents.set(path, bytes)
-    }
-    for (const path of removePaths) {
-      if (!inside(workspaceRoot, path)) throw conflict(`检查点包含工作区外路径：${path}`)
-      await assertSafeDestination(workspaceRoot, path)
+    const later = input.undoTurn ? [checkpoint] : (await this.list(input.sessionId)).filter(item => item.endSeq > checkpoint.endSeq)
+    const plan = new Map<string, CheckpointChange>()
+    for (const item of later) {
+      if (item.workspaceRoot !== workspaceRoot) throw conflict('检查点工作区不一致。')
+      // 老版本没有改前内容和独占创建证据，任何缺失都不能解释为新建。
+      for (const change of item.changes ?? item.trackedPaths.map(path => ({ path }))) mergeChange(plan, change)
     }
 
-    for (const path of restorePaths) {
-      const bytes = contents.get(path)
-      if (bytes === undefined) throw new Error('不可达：检查点内容缺失')
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, bytes)
+    const restoredPaths: string[] = []
+    const removedPaths: string[] = []
+    const unrestoredPaths: string[] = []
+    if (later.length === 0) {
+      // 用户显式恢复最新快照，只有手动改动时也要报告冲突。
+      for (const file of checkpoint.files) {
+        if (!inside(workspaceRoot, file.path) || !(await this.matches(workspaceRoot, file.path, file.blob))) {
+          unrestoredPaths.push(file.path)
+        }
+      }
     }
-    for (const path of removePaths) {
+    const realRoot = realWorkspaceRoot(workspaceRoot)
+    for (const path of input.affectedPaths ?? []) {
+      const mapped = mapWorkspacePath(workspaceRoot, realRoot, absolute(path))
+      if (!plan.has(mapped)) plan.set(mapped, { path: mapped })
+    }
+    const ready = new Map<string, { before: Buffer | null; after: string }>()
+    for (const { path, before, after } of [...plan.values()].sort(byPath)) {
+      if (!inside(workspaceRoot, path) || before === undefined || after === undefined || !(await this.matches(workspaceRoot, path, after))) {
+        unrestoredPaths.push(path)
+        continue
+      }
+      if (before === after) continue
+      const bytes = before === null ? null : await this.readBlob(input.sessionId, before)
+      if (bytes !== null && digest(bytes) !== before) throw conflict(`检查点文件校验失败：${path}`)
+      ready.set(path, { before: bytes, after })
+    }
+    if (unrestoredPaths.length && !input.allowPartial) {
+      throw conflict(`文件已被外部修改或缺少改前备份，未执行恢复。请检查 ${unrestoredPaths.slice(0, 3).join('、')}`)
+    }
+    await input.beforeApply?.()
+
+    for (const [path, { before, after }] of ready) {
+      // 再次检查，缩小预检后到实际写盘之间的窗口。无法核实时保留文件。
+      if (!(await this.matches(workspaceRoot, path, after))) {
+        unrestoredPaths.push(path)
+        continue
+      }
       try {
-        await rm(path, { force: true })
-      } catch (cause) {
-        throw checkpointIo(`无法删除检查点之后创建的文件：${path}`, cause)
+        if (before === null) {
+          await rm(path)
+          removedPaths.push(path)
+        } else {
+          await writeFile(path, before)
+          restoredPaths.push(path)
+        }
+      } catch {
+        unrestoredPaths.push(path)
       }
     }
     input.session.append({
       type: 'checkpoint/restored',
       data: {
         checkpointId: checkpoint.checkpointId,
-        restoredPaths: restorePaths,
-        removedPaths: removePaths,
+        restoredPaths,
+        removedPaths,
         ...(unrestoredPaths.length === 0 ? {} : { unrestoredPaths }),
       },
     })
-    return { restoredPaths: restorePaths, removedPaths: removePaths, unrestoredPaths }
+    return { restoredPaths, removedPaths, unrestoredPaths }
   }
 
   async discardFrom(sessionId: string, fromSeq: number): Promise<number> {
@@ -225,6 +282,16 @@ export class LocalFileCheckpointService implements FileCheckpointService {
     return all.at(-1)
   }
 
+  private async matches(root: string, path: string, expected: string): Promise<boolean> {
+    try {
+      await assertSafeDestination(root, path)
+      const info = await lstat(path)
+      if (!info.isFile() || info.nlink !== 1 || info.size > this.maxFileBytes) return false
+      return digest(await readFile(path)) === expected
+    } catch {
+      return false
+    }
+  }
   private async snapshotFile(sessionId: string, path: string): Promise<{ readonly kind: 'file'; readonly file: FileCheckpoint['files'][number] } | { readonly kind: 'missing' } | { readonly kind: 'skipped'; readonly reason: FileCheckpointSkipped['reason'] }> {
     let info: Awaited<ReturnType<typeof lstat>>
     try {
@@ -242,6 +309,11 @@ export class LocalFileCheckpointService implements FileCheckpointService {
       return { kind: 'skipped', reason: 'unreadable' }
     }
     if (!isUtf8Text(bytes)) return { kind: 'skipped', reason: 'binary' }
+    const blob = await this.saveBlob(sessionId, bytes)
+    return { kind: 'file', file: { path, blob, bytes: bytes.length } }
+  }
+
+  private async saveBlob(sessionId: string, bytes: Buffer): Promise<string> {
     const blob = digest(bytes)
     const target = join(blobsRoot(this.options.home, sessionId), `${blob}.utf8`)
     await mkdir(dirname(target), { recursive: true })
@@ -251,7 +323,7 @@ export class LocalFileCheckpointService implements FileCheckpointService {
       if (!isMissing(cause)) throw checkpointIo('无法读取检查点 blob', cause)
       await atomicWrite(target, bytes)
     }
-    return { kind: 'file', file: { path, blob, bytes: bytes.length } }
+    return blob
   }
 
   private async writeManifest(checkpoint: FileCheckpoint): Promise<void> {
@@ -286,21 +358,51 @@ export function createLocalFileCheckpointService(options: LocalFileCheckpointOpt
   return new LocalFileCheckpointService(options)
 }
 
-function changedPaths(events: readonly SessionEvent[], turn: number): readonly string[] {
+/** 连续写入必须首尾相接。中间夹有外部修改时，整条路径都不自动撤销。 */
+function mergeChange(plan: Map<string, CheckpointChange>, next: CheckpointChange): void {
+  const previous = plan.get(next.path)
+  if (!previous) plan.set(next.path, next)
+  else if (previous.before !== undefined && previous.after !== undefined && previous.after === next.before && next.after !== undefined) {
+    plan.set(next.path, { path: next.path, before: previous.before, after: next.after })
+  } else plan.set(next.path, { path: next.path })
+}
+
+function mapWorkspacePath(root: string, realRoot: string, path: string): string {
+  // 只映射根目录的 Windows 短名，保留子目录的符号链接检查。
+  return root !== realRoot && inside(realRoot, path) ? absolute(resolve(root, relative(realRoot, path))) : path
+}
+
+function collectChanges(events: readonly SessionEvent[], turn: number, root: string, realRoot: string): CheckpointChange[] {
   const calls = new Map<string, string>()
-  const paths = new Set<string>()
+  const proofs = new Map<string, CheckpointChange>()
+  const changes = new Map<string, CheckpointChange>()
   for (const event of events) {
-    if (event.type === 'tool/call') calls.set(event.data.callId, event.data.name)
+    if (event.type === 'tool/call' && event.data.turn === turn) {
+      calls.set(event.data.callId, event.data.name)
+      proofs.delete(event.data.callId)
+    }
+    if (event.type === 'checkpoint/change' && calls.has(event.data.callId)) proofs.set(event.data.callId, event.data)
     if (event.type !== 'tool/result' || event.data.turn !== turn || event.data.message.isError) continue
-    const name = calls.get(event.data.message.toolCallId)
+    const id = event.data.message.toolCallId
+    const name = calls.get(id)
     if (name !== 'write' && name !== 'edit') continue
+    const proof = proofs.get(id)
     const meta = event.data.meta
     if (!record(meta) || !Array.isArray(meta.changes)) continue
     for (const change of meta.changes) {
-      if (record(change) && typeof change.path === 'string' && isAbsolute(change.path)) paths.add(absolute(change.path))
+      if (!record(change) || typeof change.path !== 'string' || !isAbsolute(change.path)) continue
+      const path = mapWorkspacePath(root, realRoot, absolute(change.path))
+      if (!inside(root, path)) continue
+      const verified = proof?.path === path && proof.after !== undefined && proof.before !== undefined &&
+        (proof.before !== null || (name === 'write' && change.kind === 'create'))
+      mergeChange(changes, verified ? { path, before: proof.before, after: proof.after } : { path })
     }
   }
-  return [...paths].sort()
+  return [...changes.values()]
+}
+
+function validHash(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 }
 
 function parseManifest(raw: unknown, sessionId: string, checkpointId: string): FileCheckpoint {
@@ -318,7 +420,14 @@ function parseManifest(raw: unknown, sessionId: string, checkpointId: string): F
     if (!record(value) || typeof value.path !== 'string' || !['missing', 'binary', 'too-large', 'symlink', 'unreadable'].includes(String(value.reason))) throw conflict(`检查点跳过记录非法：${checkpointId}`)
     return { path: absolute(value.path), reason: value.reason as FileCheckpointSkipped['reason'] }
   })
-  return { checkpointId, sessionId, workspaceRoot: absolute(raw.workspaceRoot), turn: raw.turn, endSeq: raw.endSeq, createdAt: raw.createdAt, files, trackedPaths, partial: raw.partial, skipped }
+  const changes = Array.isArray(raw.changes) ? raw.changes.map((item): CheckpointChange => {
+    if (!record(item) || typeof item.path !== 'string' || !isAbsolute(item.path)) throw conflict('检查点变更路径非法')
+    const path = absolute(item.path)
+    if (!validHash(item.after) || (item.before !== null && !validHash(item.before))) return { path }
+    if (!files.some(file => file.path === path && file.blob === item.after)) return { path }
+    return { path, before: item.before, after: item.after }
+  }) : undefined
+  return { checkpointId, sessionId, workspaceRoot: absolute(raw.workspaceRoot), turn: raw.turn, endSeq: raw.endSeq, createdAt: raw.createdAt, files, trackedPaths, partial: raw.partial, skipped, ...(changes ? { changes } : {}) }
 }
 
 /** Reject a final target *and every existing parent* that is a symlink. */

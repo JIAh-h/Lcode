@@ -142,7 +142,7 @@ export interface SessionBridge {
   why(input: { readonly session_id: string; readonly call_seq: number }): Promise<unknown>
   checkpoints(input: { readonly session_id: string }): Promise<readonly { readonly turn: number; readonly end_seq: number; readonly ended_at: number; readonly reason: string }[]>
   fileCheckpoints(input: { readonly session_id: string }): Promise<readonly FileCheckpointMeta[]>
-  restoreCheckpoint(input: { readonly session_id: string; readonly checkpoint_id: string }): Promise<{ readonly restoredPaths: readonly string[]; readonly removedPaths: readonly string[] }>
+  restoreCheckpoint(input: { readonly session_id: string; readonly checkpoint_id: string }): Promise<{ readonly restoredPaths: readonly string[]; readonly removedPaths: readonly string[]; readonly unrestoredPaths?: readonly string[] }>
   /** 编辑后重发：回退该提问之后的日志与文件改动，再重新发送 */
   rewindSend(input: {
     readonly session_id: string

@@ -32,7 +32,7 @@ export type {
 export { SURFACE_EVENT_TYPES, isSurfaceEventType } from './types.ts'
 
 export type { SurfaceItem, VisibleSurfaceItem } from './surface.ts'
-export { deriveSurfaceItems, deriveVisibleSurfaceItems, deriveMessages, deriveEventMessage } from './surface.ts'
+export { deriveSurfaceItems, deriveVisibleSurfaceItems, deriveMessages, deriveEventMessage, withoutRewoundTurns } from './surface.ts'
 
 export type { TurnMarker, RequestProjectionOptions } from './projection.ts'
 export { deriveTurnMarkers, deriveRequestItems, isUserPrompt } from './projection.ts'

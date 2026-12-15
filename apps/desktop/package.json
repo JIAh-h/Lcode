@@ -13,7 +13,7 @@
     "start": "electron .",
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.json --noEmit",
     "build:main": "node scripts/build-main.mjs",
-    "probe:preload": "electron scripts/probe-preload.cjs",
+    "probe:preload": "node scripts/probe-preload.cjs",
     "build:renderer": "vite build"
   },
   "dependencies": {

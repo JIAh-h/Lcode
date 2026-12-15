@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { InMemorySessionStore } from '@lcode/session'
 import { asSessionId } from '@lcode/util'
-import { diagnoseLoop, REPEAT_HALT, REPEAT_NOTICE, REPEAT_STEER } from './loop-diagnosis.ts'
+import { diagnoseLoop, FAILURE_HALT, STALE_RESULT_STEER, REPEAT_HALT, REPEAT_NOTICE, REPEAT_STEER } from './loop-diagnosis.ts'
 
 function store(): InMemorySessionStore {
   return new InMemorySessionStore(asSessionId('loop-diagnosis'))
@@ -34,6 +34,34 @@ function repeatedCalls(session: InMemorySessionStore, n: number, args: Record<st
 }
 
 describe('停滞检测', () => {
+  it('缺失回合或工具名的历史数据不触发误报', () => {
+    expect(diagnoseLoop([])).toBeUndefined()
+    expect(diagnoseLoop([{ type: 'turn/start', data: {} } as never])).toBeUndefined()
+    const session = store()
+    session.append({ type: 'turn/start', data: { turn: 1 } })
+    expect(diagnoseLoop([...session.events(), { type: 'tool/call', data: { turn: 1 } } as never])).toBeUndefined()
+  })
+
+  it('连续返回相同的结构化结果时提醒调整，连续不同错误达到上限时暂停', () => {
+    const session = store()
+    session.append({ type: 'turn/start', data: { turn: 1 } })
+    for (let step = 1; step <= STALE_RESULT_STEER; step++) {
+      session.append({ type: 'tool/result', data: { turn: 1, step, message: {
+        role: 'user', toolCallId: 'id' + step, isError: false, content: [{ type: 'text', text: 'same' }],
+      } } })
+    }
+    expect(diagnoseLoop(session.events())).toMatchObject({ kind: 'stale-result', severity: 'steer' })
+    for (let step = 1; step <= FAILURE_HALT; step++) toolResult(session, 1, step, 'bad' + step, true, 'error-' + step)
+    expect(diagnoseLoop(session.events())).toMatchObject({ kind: 'consecutive-failures', severity: 'halt' })
+  })
+
+  it('诊断不完整或不可序列化的适配器数据不会中止任务', () => {
+    const session = store()
+    session.append({ type: 'turn/start', data: { turn: 1 } })
+    const results = [undefined, 1n].map(content => ({ type: 'tool/result', data: { turn: 1, message: { content } } } as never))
+    expect(diagnoseLoop([...session.events(), ...results])).toBeUndefined()
+  })
+
   it('正常推进不报', () => {
     const session = store()
     session.append({ type: 'turn/start', data: { turn: 1 } })

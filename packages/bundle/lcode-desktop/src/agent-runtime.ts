@@ -180,7 +180,7 @@ import { createSubprocessCodeRuntime } from '@lcode/code-runtime-subprocess'
 import { createCodeTool } from '@lcode/tool-code'
 import { join, resolve } from 'node:path'
 import { normalizePath } from '@lcode/fs'
-import type { FsService } from '@lcode/fs'
+import type { FsMutationRecorder, FsService } from '@lcode/fs'
 import { createBuiltinRuntimeProfile, type BuiltinRuntimeProfileId } from './runtime-profile.ts'
 import { chooseCompactionRange, createModelCompactionSummarizer, type CompactionRangePlan, type CompactionSummarizer , normalizeSummaryResult, type CompactionSummaryResult } from './compaction-summarizer.ts'
 import { registerContextRecovery } from './auto-compaction.ts'
@@ -447,7 +447,8 @@ export async function createAgentRuntime(options: AgentRuntimeOptions = {}): Pro
     },
     async (ctx) => {
       if (sessions === undefined) throw new Error('内部组合未能挂载 sessions-local')
-      const mountedExecution = mountExecutionBundle(options, services, sessions, ctx)
+      if (checkpoints === undefined) throw new Error('内部组合未能挂载检查点服务')
+      const mountedExecution = mountExecutionBundle(options, services, sessions, ctx, checkpoints)
       fsMutationAuthority = mountedExecution.fsMutationAuthority
       return mountedExecution.dispose
     },
@@ -721,7 +722,12 @@ const unregisterShell = tools.register(createShellTool({ shell: ctx.get('shell')
    */
   const unregisterSessionSearch = tools.register(createSessionSearchTool({
     search: async (input) => {
-      const result = await sessions.search({ query: input.query, ...(input.limit === undefined ? {} : { limit: input.limit }) })
+      // 只信任工具调用所属会话。缺少工作区时不允许降级为全库检索。
+      const workspace = input.sessionId === undefined ? undefined : workspaceOf(input.sessionId)
+      if (!workspace) return []
+      const result = await sessions.search({
+        query: input.query, limit: input.limit, workspace, exclude_session_id: input.sessionId,
+      })
       return result.items
     },
   }))
@@ -1175,7 +1181,7 @@ function mountCodeRuntimeBundle(options: AgentRuntimeOptions, ctx: DesktopServic
   }
 }
 
-function mountExecutionBundle(options: AgentRuntimeOptions, services: DesktopServices, sessions: LocalSessionsApi, ctx: DesktopServices['ctx']): { readonly fsMutationAuthority: ReturnType<typeof createFsMutationAuthority>; readonly dispose: Disposer } {
+function mountExecutionBundle(options: AgentRuntimeOptions, services: DesktopServices, sessions: LocalSessionsApi, ctx: DesktopServices['ctx'], checkpoints: FileCheckpointService): { readonly fsMutationAuthority: ReturnType<typeof createFsMutationAuthority>; readonly dispose: Disposer } {
   const unregister: Disposer[] = []
   const workspaceRoot = options.workspaceRoot ?? process.cwd()
   const subprocess = createLocalSubprocess()
@@ -1184,9 +1190,16 @@ function mountExecutionBundle(options: AgentRuntimeOptions, services: DesktopSer
   const sandbox = options.sandbox ?? defaultSandbox(subprocess, workspaceRoot, options.sandboxHelperPaths)
   unregister.push(ctx.set('sandbox', sandbox))
   const fsMutationAuthority = createFsMutationAuthority()
+  const recordMutation: FsMutationRecorder = async ({ sessionId, callId }, change) => {
+    const workspaceRoot = sessions.workspaceOf(sessionId)
+    if (!workspaceRoot) return
+    await checkpoints.recordChange({
+      sessionId, callId, workspaceRoot, session: sessions.sessionServiceFor(sessionId), ...change,
+    })
+  }
   const fsCache = new Map<string, FsService>()
   const makeFs = (root: string): FsService => {
-    const base = createLocalFs({ workspaceRoot: root, mutationAuthority: fsMutationAuthority })
+    const base = createLocalFs({ workspaceRoot: root, mutationAuthority: fsMutationAuthority, recordMutation })
     if (options.fsWorkerSource === undefined) return base
     return createSandboxedFs({
       base,
@@ -1194,6 +1207,7 @@ function mountExecutionBundle(options: AgentRuntimeOptions, services: DesktopSer
       subprocess,
       workspaceRoot: root,
       workerSource: options.fsWorkerSource,
+      recordMutation,
       mutationAuthority: fsMutationAuthority,
       mode: () => {
         try {
@@ -1354,6 +1368,7 @@ function mountAgentBundle(
   unregisterServices.push(ctx.set('agents', new InMemoryAgentStore(ctx, getSession)))
   const unregisterContextSources = registerLocalContextSources({
     ctx,
+    instructionChainMounted: true,
     workspaceRoot,
     workspaceOf: (sessionId) => sessions.workspaceOf(sessionId),
     systemPrompt,

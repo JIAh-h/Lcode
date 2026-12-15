@@ -66,6 +66,8 @@ export interface SearchHit {
 
 export interface SearchOptions {
   readonly limit?: number | undefined
+  readonly workspace?: string | undefined
+  readonly excludeSessionId?: string | undefined
   /**
    * 是否包含软删会话。22 未决项「软删的会话是否仍参与 FTS」倾向**不参与**
    * （避免"已删除还能搜到"），故默认排除。
@@ -86,8 +88,13 @@ export function searchMessages(db: BetterSqlite3.Database, query: string, opts: 
                FROM search_index
                JOIN sessions ON sessions.session_id = search_index.session_id
                WHERE search_index MATCH ?
+                 ${opts.workspace === undefined ? '' : 'AND sessions.workspace = ?'}
+                 ${opts.excludeSessionId === undefined ? '' : 'AND sessions.session_id <> ?'}
                  ${opts.includeDeleted === true ? '' : 'AND sessions.deleted_at IS NULL'}
                ORDER BY rank
                LIMIT ?`
-  return db.prepare(sql).all(match, limit) as SearchHit[]
+  const args: (string | number)[] = [match]
+  if (opts.workspace !== undefined) args.push(opts.workspace)
+  if (opts.excludeSessionId !== undefined) args.push(opts.excludeSessionId)
+  return db.prepare(sql).all(...args, limit) as SearchHit[]
 }

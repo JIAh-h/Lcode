@@ -244,10 +244,11 @@ function readShardFile(absPath: string, relPath: string): MemoryShard | undefine
  * **索引是从分片推导出来的**，不是独立维护的状态——这样即使手工删了某个 .md
  * 文件，索引也会在下一次操作时自动修正。避免"索引与内容不一致"。
  */
-export function rebuildIndex(root: string, options: { readonly projectSlug?: string | undefined; readonly now: string }): readonly IndexEntry[] {
+function collectIndex(root: string, projectSlug?: string): readonly IndexEntry[] {
   const entries: IndexEntry[] = []
   for (const type of SHARD_TYPES) {
-    const dir = join(root, shardDirOf(type, options.projectSlug))
+    if (type === 'project' && projectSlug === undefined) continue
+    const dir = join(root, shardDirOf(type, projectSlug))
     if (!existsSync(dir)) continue
     let names: string[] = []
     try {
@@ -257,7 +258,7 @@ export function rebuildIndex(root: string, options: { readonly projectSlug?: str
     }
     for (const name of names) {
       const absPath = join(dir, name)
-      const relPath = `${shardDirOf(type, options.projectSlug).split(sepOf()).join('/')}/${name}`
+      const relPath = `${shardDirOf(type, projectSlug).split(sepOf()).join('/')}/${name}`
       const shard = readShardFile(absPath, relPath)
       if (shard === undefined) continue
       entries.push({
@@ -269,7 +270,13 @@ export function rebuildIndex(root: string, options: { readonly projectSlug?: str
     }
   }
   entries.sort((a, b) => a.name.localeCompare(b.name))
-  writeFileSync(join(root, MEMORY_INDEX), renderIndex(entries), 'utf8')
+  return entries
+}
+
+/** 公共文件只含全局条目。旧版 MEMORY.md 可能混入上次写入的项目，不能直接注入。 */
+export function rebuildIndex(root: string, options: { readonly projectSlug?: string | undefined; readonly now: string }): readonly IndexEntry[] {
+  const entries = collectIndex(root, options.projectSlug)
+  writeFileSync(join(root, MEMORY_INDEX), renderIndex(entries.filter(entry => entry.type !== 'project')), 'utf8')
   return entries
 }
 
@@ -418,15 +425,10 @@ export function migrateLegacyUserMemory(root: string, now: string): MemoryShard 
   return result.shard
 }
 
-/** 读索引文件（注入用）；不存在时返回空串。 */
-export function readIndex(root: string): string {
-  const path = join(root, MEMORY_INDEX)
-  try {
-    if (!existsSync(path)) return ''
-    return readFileSync(path, 'utf8').trim()
-  } catch {
-    return ''
-  }
+/** 从已有分片按工作区派生，旧数据无需迁移，未选工作区只注入全局条目。 */
+export function readIndex(root: string, projectSlug?: string): string {
+  const entries = collectIndex(root, projectSlug)
+  return entries.length === 0 ? '' : renderIndex(entries).trim()
 }
 
 /** 索引文件大小（字节），用于成本观测。 */

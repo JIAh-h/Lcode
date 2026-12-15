@@ -65,28 +65,26 @@ describe('sessions.rewind', () => {
     return sessionId
   }
 
-  it('把日志截断到目标用户消息之前，并同步内存镜像、磁盘与索引', async () => {
+  it('追加表面回退，保留原始日志与序号，检索和请求均隐藏撤回消息', async () => {
     const sessionId = await seedTwoTurns()
 
-    // 第五个事件是第二轮的 user/message；真正的截断点在它所属轮的 turn/start（seq 4）
+    const original = api.sessionServiceFor(sessionId).events().slice()
     const result = await api.rewind({ session_id: sessionId, to_seq: 5 })
-    expect(result).toEqual({ session_id: sessionId, last_seq: 3, discarded: 4 })
+    expect(result).toEqual({ session_id: sessionId, last_seq: 8, discarded: 4 })
 
     const file = findSessionFile(home, sessionId)!
     const loaded = loadLog(file)
-    expect(loaded.events).toHaveLength(4)
-    expect(loaded.events.at(-1)).toMatchObject({ type: 'turn/end', data: { turn: 1 } })
+    expect(loaded.events).toHaveLength(9)
+    expect(loaded.events.at(-1)).toMatchObject({ type: 'session/rewound', surfaceOp: { op: 'replace', start: 2, end: 4 } })
 
-    // 内存镜像是新 store（不是旧快照），派生历史里没有已撤回的那一轮
-    expect(api.sessionServiceFor(sessionId).length).toBe(4)
+    expect(api.sessionServiceFor(sessionId).events().slice(0, 8)).toEqual(original)
     const derived = await api.derive({ session_id: sessionId })
     expect(derived.messages.map((message) => message.role)).toEqual(['user', 'assistant'])
-    // 索引被重新投影：last_seq 跟着退回去，而不是留着旧值
-    expect((await api.meta({ session_id: sessionId })).last_seq).toBe(3)
-
-    // 写句柄已经在新文件上重开，后续事件从截断点继续编号
-    const next = await api.append({ session_id: sessionId, type: 'turn/start', data: { turn: 2 } })
-    expect(next.seq).toBe(4)
+    expect((await api.meta({ session_id: sessionId })).last_seq).toBe(8)
+    expect((await api.search({ query: '第二问' })).items).toHaveLength(0)
+    await expect(api.rewind({ session_id: sessionId, to_seq: 5 })).rejects.toMatchObject({ code: 'EC-INVALID_PARAMS' })
+    const next = await api.append({ session_id: sessionId, type: 'turn/start', data: { turn: 3 } })
+    expect(next.seq).toBe(9)
   })
 
   it('只接受用户消息作为切点，且不接受轮内插话', async () => {
@@ -444,6 +442,20 @@ describe('sessions.export', () => {
     const markdown = await api.export({ session_id: sourceId, format: 'md' })
     await expect(api.import({ path: markdown.path })).rejects.toMatchObject({ code: 'EC-INVALID_PARAMS' })
     await expect(api.import({ path: join(home, 'missing.jsonl') })).rejects.toMatchObject({ code: 'EC-INVALID_PARAMS' })
+  })
+
+  it('限定工作区和排除自身发生在排名截断之前', async () => {
+    const a = await api.create({ cwd: '/a' })
+    const b = await api.create({ cwd: '/b' })
+    const peer = await api.create({ cwd: '/a' })
+    for (const session of [b, peer, a]) {
+      for (let i = 0; i < (session === a ? 1 : 8); i++) {
+        await api.append({ session_id: session.session_id, type: 'user/message', data: { role: 'user', content: 'SearchScopeMatch' } })
+      }
+      await api.flush({ session_id: session.session_id })
+    }
+    const result = await api.search({ query: 'SearchScopeMatch', workspace: '/a', exclude_session_id: peer.session_id, limit: 1 })
+    expect(result.items.map(row => row.session_id)).toEqual([a.session_id])
   })
 
   it('search：返回命中原文并按会话去重；空检索词是参数错误', async () => {

@@ -67,7 +67,7 @@ jobs:
       # preload 必须在 sandbox 下真的把桥暴露出来：一旦它 require 了沙箱不允许的模块，
       # 整个 preload 会**静默不执行**（终端无提示），UI 上只是没有主进程桥。
       - name: preload 桥自检
-        run: pnpm --filter @lcode/desktop probe:preload
+        run: xvfb-run -a pnpm --filter @lcode/desktop probe:preload
         continue-on-error: true
 
       - name: 单元测试与不变量（I1–I5 / I7）

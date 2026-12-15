@@ -175,19 +175,18 @@ export interface ForkSessionResult {
 /**
  * 就地回退到某条用户消息之前（「编辑后重发」的日志侧）。
  *
- * 与 `fork` 的分工：fork 保全长历史并产出新会话；rewind 把**这个会话自己的**权威
- * 日志截断，让那一条消息及其之后的所有记录像没发生过一样重新发出。
+ * 回退追加一条表面替换，原始记录和 seq 保持不变。
  */
 export interface RewindSessionInput {
   readonly session_id: string
-  /** 回退目标（该 `user/message` 的 seq）：截断后日志为 `[0, to_seq)` */
+  /** 回退目标（该轮首条 user/message 的 seq） */
   readonly to_seq: number
 }
 
 export interface RewindSessionResult {
   readonly session_id: string
   readonly last_seq: number
-  /** 被丢弃的事件条数（审计与提示用） */
+  /** 撤回范围内的原始事件数，兼容旧 API 的字段名。 */
   readonly discarded: number
 }
 
@@ -251,6 +250,9 @@ export interface ImportSessionResult {
 /** 会话全文检索（FTS5，逐字预分词 + 前缀 AND；22 §3.13）。 */
 export interface SearchSessionsInput {
   readonly query: string
+  /** 交互式全局搜索可省略，模型工具必须提供会话所属工作区。 */
+  readonly workspace?: string | undefined
+  readonly exclude_session_id?: string | undefined
   readonly limit?: number | undefined
   /** 默认不包含已软删会话（22 未决项倾向：删了就不该还能搜到） */
   readonly include_deleted?: boolean | undefined
@@ -564,7 +566,7 @@ export interface SessionsApi {
   meta(input: SessionMetaInput): Promise<SessionMetaResult>
   rename(input: RenameSessionInput): Promise<RenameSessionResult>
   fork(input: ForkSessionInput): Promise<ForkSessionResult>
-  /** 就地回退到某条用户消息之前（编辑后重发）；截断权威日志并重建投影 */
+  /** 就地回退到某条用户消息之前（编辑后重发），追加表面操作并保留原始事件。 */
   rewind(input: RewindSessionInput): Promise<RewindSessionResult>
   append(input: AppendEventInput): Promise<SessionEvent>
   derive(input: DeriveInput): Promise<DeriveResult>

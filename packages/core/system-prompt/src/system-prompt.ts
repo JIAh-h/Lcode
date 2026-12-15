@@ -157,7 +157,7 @@ export class InMemorySystemPromptService implements SystemPromptService {
 
     // 工具 schema：从注册表全量开始，逐层收窄（P4：只可收窄不可放宽）
     let all: readonly ToolSchema[] = this.toolsRegistry.schemas()
-    const ops = [...this.toolOps].sort((a, b) => a.order - b.order || 0)
+    const ops = [...this.toolOps].sort((a, b) => a.order - b.order)
     for (const op of ops) {
       if (!op) continue
       const narrowed = op.apply(all, ctx)

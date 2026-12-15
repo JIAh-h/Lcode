@@ -327,12 +327,15 @@ function restoreSeqs(event: EventFrame): { start: number; eventSeqs: readonly nu
  */
 function projectSurface(events: readonly EventFrame[]): SurfaceNode[] {
   const nodes: SurfaceNode[] = []
+  const visible: SurfaceNode[] = []
+  const bySeq = new Map<number, SurfaceNode>()
   for (const event of events) {
+    let added: SurfaceNode | undefined
     if (SURFACE_TYPES.has(event.type)) {
       const message = deriveEventMessage(frameToEvent(event))
       if (message !== null) {
         const range = replaceRange(event)
-        nodes.push({
+        added = {
           seq: event.seq,
           role: message.role === 'assistant' ? 'assistant' : event.type === 'tool/result' ? 'tool' : 'user',
           // 压缩摘要的形态就是「user/message + replace」（06 §3.3），据此标 block_kind
@@ -348,41 +351,44 @@ function projectSurface(events: readonly EventFrame[]): SurfaceNode[] {
           createdAt: event.time,
           active: true,
           replacedBy: null,
-        })
+        }
+        nodes.push(added)
+        bySeq.set(event.seq, added)
       }
     }
     const range = replaceRange(event)
     if (range !== null) {
       const { start, end } = range
-      if (start < 0 || end > nodes.length || start >= end) {
-        // I4：区间必须落在当前表面范围内（与 deriveSurfaceItems 同判据）
+      if (start < 0 || end > visible.length || start >= end) {
         throw new RangeError(
-          `surface replace 区间越界：start=${start} end=${end} surface 长度=${nodes.length}（不变量 I4 违规）`,
+          `surface replace 区间越界：start=${start} end=${end} surface 长度=${visible.length}（不变量 I4 违规）`,
         )
       }
-      for (let i = start; i < end; i++) {
-        const node = nodes[i]!
+      // 区间以当前可见项计数，原始表保留隐藏项供审计。
+      for (const node of visible.splice(start, end - start, ...(added ? [added] : []))) {
         node.active = false
         node.replacedBy = event.seq
       }
-    }
+    } else if (added) visible.push(added)
     const restore = restoreSeqs(event)
     if (restore !== null) {
       const { start, eventSeqs } = restore
-      if (start < 0 || start >= nodes.length || eventSeqs.length === 0) {
+      if (start < 0 || start >= visible.length || eventSeqs.length === 0) {
         throw new RangeError(
           `surface restore 区间越界：start=${start} surface 长度=${nodes.length}（不变量 I4 违规）`,
         )
       }
-      const summary = nodes[start]!
+      const summary = visible[start]!
       summary.active = false
       summary.replacedBy = event.seq
-      const wanted = new Set(eventSeqs)
-      for (const node of nodes) {
-        if (!wanted.has(node.seq)) continue
+      const restored = eventSeqs.map(seq => {
+        const node = bySeq.get(seq)
+        if (!node) throw new RangeError(`surface restore 引用了不存在的表面事件：${seq}`)
         node.active = true
         node.replacedBy = null
-      }
+        return node
+      })
+      visible.splice(start, 1, ...restored)
     }
   }
   return nodes

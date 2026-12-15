@@ -642,8 +642,49 @@ describe('A. 装配的接线正确性', () => {
     expect(header).toMatchObject({
       data: { header: { system: expect.stringContaining('Use the project formatter.') } },
     })
+    expect(JSON.stringify(header).split('Use the project formatter.')).toHaveLength(2)
     expect(JSON.stringify(header)).toContain('[UNTRUSTED DATA]')
     expect(rt.ctx.get('contextSources').inspect(session_id)).toMatchObject({ sessionId: session_id })
+  })
+
+  it('检索和记忆都由调用会话决定工作区，不能借用默认项目或模型传入的路径', async () => {
+    const a = join(home, 'client1', 'repo')
+    const b = join(home, 'client2', 'repo')
+    mkdirSync(a, { recursive: true })
+    mkdirSync(b, { recursive: true })
+    const rt = await makeRuntime([textScript, textScript, textScript], enforcedSandbox, undefined, a)
+    const source = await rt.sessions.create({ cwd: a })
+    const peer = await rt.sessions.create({ cwd: a })
+    const other = await rt.sessions.create({ cwd: b })
+    const recent = await rt.sessions.create({})
+    const marker = 'UniqueProjectSession145'
+    await rt.sessions.append({ session_id: source.session_id, type: 'user/message', data: { role: 'user', content: marker } })
+    await rt.sessions.flush({ session_id: source.session_id })
+    const execute = async (id: string, name: string, input: Record<string, string>) => {
+      const result = await rt.ctx.get('tools').execute(
+        { name, arguments: JSON.stringify(input), callId: name + id },
+        { signal: new AbortController().signal, scope: { sessionId: id, agentId: id } },
+      )
+      expect(result.ok).toBe(true)
+      return JSON.stringify(result.value)
+    }
+    for (const item of [peer, other, recent, source]) {
+      const output = await execute(item.session_id, 'session_search', { query: marker, workspace: a })
+      expect(output.includes(source.session_id)).toBe(item === peer)
+    }
+    expect((await rt.sessions.search({ query: marker })).items[0]?.session_id).toBe(source.session_id)
+    await execute(source.session_id, 'remember', { scope: 'project', content: 'ALPHA_SIGNATURE' })
+    await execute(other.session_id, 'remember', { scope: 'project', content: 'BETA_SIGNATURE' })
+    await execute(peer.session_id, 'remember', { scope: 'user', content: 'USER_SIGNATURE' })
+    for (const { session_id } of [peer, other, recent]) {
+      const { agent_id } = await rt.agents.create({ session_id })
+      await sendAndWait(rt, agent_id, 'check scope')
+      const header = rt.sessions.sessionServiceFor(session_id).events().find(event => event.type === 'request/header')
+      const system = header?.data.header.system
+      expect(system).toContain('USER_SIGNATURE')
+      expect(system?.includes('ALPHA_SIGNATURE')).toBe(session_id === peer.session_id)
+      expect(system?.includes('BETA_SIGNATURE')).toBe(session_id === other.session_id)
+    }
   })
 
   it('未选择工作区的会话不注入仓库上下文，也不借用默认工作区', async () => {
@@ -897,6 +938,47 @@ describe('A. 装配的接线正确性', () => {
     expect(existsSync(join(home, 'should-not-exist.txt'))).toBe(false)
   })
 
+  it('编辑重发先验文件再撤回原轮次，同会话续跑时保留用户手改与完整审计', async () => {
+    const edit = (id: string): ReplayScript => ({
+      provider: 'custom', model: 'test-model',
+      chunks: [{ type: 'done', message: { role: 'assistant', content: [{
+        type: 'tool_use', id, name: 'edit', input: { path: id + '.txt', old: 'original', new: 'agent' },
+      }] } }],
+    })
+    const rt = await makeRuntime([edit('a'), textScript, edit('b'), textScript, textScript])
+    const fileA = join(home, 'a.txt')
+    const fileB = join(home, 'b.txt')
+    writeFileSync(fileA, 'original')
+    writeFileSync(fileB, 'original')
+    const { session_id } = await rt.sessions.create({ cwd: home })
+    rt.ctx.get('workspaceTrust').setTrusted(home, true)
+    const { agent_id } = await rt.agents.create({ session_id })
+    await sendAndWait(rt, agent_id, 'FirstQuestion')
+    await sendAndWait(rt, agent_id, 'WithdrawQuestion')
+    const session = rt.sessions.sessionServiceFor(session_id)
+    const target = [...session.events()].reverse().find(event => event.type === 'user/message')!.seq
+    const checkpoint = (await rt.checkpoints.list(session_id)).at(-1)!
+    expect(readFileSync(fileB, 'utf8')).toBe('agent')
+    writeFileSync(fileA, 'manual')
+    const result = await rt.checkpoints.restore({
+      sessionId: session_id, session, workspaceRoot: rt.sessions.workspaceOf(session_id)!,
+      checkpointId: checkpoint.checkpointId, undoTurn: true, affectedPaths: [fileB],
+      beforeApply: async () => { await rt.sessions.rewind({ session_id, to_seq: target }) },
+    })
+    expect(result.unrestoredPaths).toEqual([])
+    expect(result.removedPaths).toEqual([])
+    await rt.checkpoints.discardFrom(session_id, target)
+    await sendAndWait(rt, agent_id, 'EditedQuestion')
+    await rt.sessions.flush({ session_id })
+    expect(readFileSync(fileA, 'utf8')).toBe('manual')
+    expect(readFileSync(fileB, 'utf8')).toBe('original')
+    expect(JSON.stringify(session.events()[target])).toContain('WithdrawQuestion')
+    const visible = JSON.stringify((await rt.sessions.derive({ session_id })).messages)
+    expect(visible).not.toContain('WithdrawQuestion')
+    expect(visible).toContain('EditedQuestion')
+    expect((await rt.sessions.search({ query: 'WithdrawQuestion' })).items).toEqual([])
+  })
+
   it('计划提交并确认后，自动创建正常执行回合并按批准计划写入', async () => {
     const rt = await makeRuntime([submittedPlanScript, textScript, writeAfterPlanScript, textScript])
     const { session_id } = await rt.sessions.create({ cwd: home, title: '计划确认闭环' })
@@ -920,13 +1002,18 @@ describe('A. 装配的接线正确性', () => {
     const checkpoint = [...events].reverse().find((event) => event.type === 'checkpoint/created')
     expect(checkpoint).toMatchObject({ data: { files: 1, partial: false } })
     writeFileSync(join(home, 'planned.txt'), 'drift', 'utf8')
-    await rt.checkpoints.restore({
+    const undo = {
       sessionId: session_id,
       workspaceRoot: home,
       session: rt.sessions.sessionServiceFor(session_id),
       checkpointId: (checkpoint?.data as { checkpointId: string }).checkpointId,
-    })
-    expect(readFileSync(join(home, 'planned.txt'), 'utf8')).toBe('done')
+      undoTurn: true,
+    }
+    await expect(rt.checkpoints.restore(undo)).rejects.toMatchObject({ code: 'EC-CONFLICT' })
+    expect(readFileSync(join(home, 'planned.txt'), 'utf8')).toBe('drift')
+    writeFileSync(join(home, 'planned.txt'), 'done')
+    await rt.checkpoints.restore(undo)
+    expect(existsSync(join(home, 'planned.txt'))).toBe(false)
     await rt.sessions.flush({ session_id })
     const restored = loadLog(join(home, (await rt.sessions.meta({ session_id })).header.log_path)).events.at(-1)
     expect(restored).toMatchObject({ type: 'checkpoint/restored' })

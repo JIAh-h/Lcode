@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type {} from '@lcode/context'
-import { memoryRoot } from '@lcode/util'
+import { memoryRoot, normalizePath } from '@lcode/util'
 import { collectInstructionChain, readUserInstructions, USER_INSTRUCTIONS_FILE, type InstructionChain } from './instructions.ts'
-import { migrateLegacyUserMemory, readIndex } from './shards.ts'
+import { migrateLegacyUserMemory, readIndex, slugify } from './shards.ts'
 
 /**
  * 本地记忆存储（docs/28）。
@@ -51,7 +51,7 @@ export interface MemoryFileInfo {
 export interface MemorySnapshot {
   /** 用户画像（`<home>/memory/USER.md`）；与全局指令分开，语义不变 */
   readonly user: MemoryFileInfo | null
-  /** 记忆索引（`memory/MEMORY.md`）：注入的就是这份，几百字节 */
+  /** 当前工作区可见的全局与项目记忆索引 */
   readonly memoryIndex?: string | undefined
   /** 用户全局指令（`<home>/AGENTS.md`），跨项目生效 */
   readonly userInstructions?: MemoryFileInfo | null | undefined
@@ -209,7 +209,7 @@ export function createLocalMemoryStore(): MemoryStore {
 
 
       /*
-       * **记忆索引**（`memory/MEMORY.md`）：注入的就是这份，不是全部记忆。
+       * 只注入全局和当前工作区的记忆索引。
        *
        * 索引只有一行行链接（几百字节），细节由模型按需 read 分片文件——
        * 这样记忆无限增长也不会撑爆常驻前缀。
@@ -227,7 +227,7 @@ export function createLocalMemoryStore(): MemoryStore {
         // 迁移失败不影响读取（旧逻辑仍在）
       }
 
-      const memoryIndex = readIndex(memoryRoot(home))
+      const memoryIndex = readIndex(memoryRoot(home), workspaceRoot ? slugify(normalizePath(workspaceRoot), 'workspace') : undefined)
       if (memoryIndex !== '') {
         sections.push(`### 记忆索引（每条点开可看详情）\n${memoryIndex}`)
       }

@@ -3467,73 +3467,37 @@ ipcMain.handle(
       }
     }
 
-    /*
-     * ① 先截断权威日志，再回退文件。
-     *
-     * 顺序反过来（先回退文件）的问题是：回退会追加 `checkpoint/restored`，而截断失败时
-     * 工作区已经被改写、日志却还留着那一轮——用户看到"记录还在，文件却变了"。
-     * 先截断则最坏情况是"记录已撤回、文件没退成"，后者仍可继续（下面会告诉模型/用户）。
-     */
-    const rewound = await rt.sessions.rewind({ session_id: sessionId, to_seq: toSeq });
-
-    /*
-     * ② 文件回退：退到"这一轮开始之前"= 上一个已闭合轮的检查点。
-     *
-     * 只有 `endSeq < toSeq` 的检查点才可能早于本轮；它可能不完整（二进制/超大/
-     * 符号链接文件从来没备份），此时 `allowPartial` 让能回退的照常回退，
-     * 碰不得的原样留在磁盘上并如实报出来——绝不为了"删干净"去做无备份删除。
-     */
+    // 发现手改或缺少备份时停止编辑重发，保留文件、原轮次和用户草稿。
     const workspaceRoot = rt.sessions.workspaceOf(sessionId);
-    const prior = [...(await rt.checkpoints.list(sessionId))]
-      .reverse()
-      .find((entry) => entry.endSeq < toSeq);
-    let restoredPaths: string[] = [];
-    let removedPaths: string[] = [];
-    let unrestoredPaths: string[] = [];
-    if (workspaceRoot !== undefined && prior !== undefined) {
-      try {
-        const restored = await rt.checkpoints.restore({
-          sessionId,
-          workspaceRoot,
-          session: rt.sessions.sessionServiceFor(sessionId),
-          checkpointId: prior.checkpointId,
-          allowPartial: true,
-        });
-        restoredPaths = [...restored.restoredPaths];
-        removedPaths = [...restored.removedPaths];
-        unrestoredPaths = [...restored.unrestoredPaths];
-      } catch {
-        // 备份本身坏了/读不出来：文件一个都没动，全部算"无法回退"
-        unrestoredPaths = [...changedPaths].sort();
+    const previousLength = events.length;
+    let rewound: Awaited<ReturnType<typeof rt.sessions.rewind>> | undefined;
+    const markRewound = async (): Promise<void> => {
+      if (rt.sessions.sessionServiceFor(sessionId).length !== previousLength) {
+        throw new Error("会话已变化，请重新选择要编辑的轮次。");
       }
-    } else if (workspaceRoot !== undefined && changedPaths.size > 0) {
-      // 第一轮就没有"修改前"的快照：没有依据把文件写回去，只能交给模型重新生成
-      unrestoredPaths = [...changedPaths].sort();
+      rewound = await rt.sessions.rewind({ session_id: sessionId, to_seq: toSeq });
+    };
+    let restoredPaths: readonly string[] = [];
+    let removedPaths: readonly string[] = [];
+    if (changedPaths.size > 0) {
+      const current = (await rt.checkpoints.list(sessionId)).find(entry => entry.endSeq === boundary?.seq);
+      if (!workspaceRoot || !current) throw new Error("缺少本轮文件检查点，已停止回退。可用新消息继续。");
+      const restored = await rt.checkpoints.restore({
+        sessionId, workspaceRoot, session: rt.sessions.sessionServiceFor(sessionId),
+        checkpointId: current.checkpointId, undoTurn: true, affectedPaths: [...changedPaths],
+        beforeApply: markRewound,
+      });
+      if (restored.unrestoredPaths.length) {
+        throw new Error(`回退期间文件发生变化或写入失败，已停止重发。请检查 ${restored.unrestoredPaths.join("、")}`);
+      }
+      restoredPaths = restored.restoredPaths;
+      removedPaths = restored.removedPaths;
+    } else {
+      await markRewound();
     }
-    // 被撤回那一轮的检查点不能再参与"最新状态"计算，否则下一次 capture 会继承已撤回的改动
+    if (!rewound) throw new Error("撤回标记未写入，已停止重发。");
     await rt.checkpoints.discardFrom(sessionId, toSeq);
 
-    rt.sessions.sessionServiceFor(sessionId).append({
-      type: "session/rewound",
-      data: {
-        toSeq,
-        discarded: rewound.discarded,
-        restoredPaths,
-        removedPaths,
-        unrestoredPaths,
-      },
-    });
-
-    /*
-     * ③ 订阅换到新的内存镜像上。
-     *
-     * `rewind` 换掉了整只 store，而 `ensureSessionWatch` 的撤销器绑的是**旧 store**；
-     * 不重订的话，新轮的事件一条也到不了界面（表现为"点了重发，界面纹丝不动"）。
-     */
-    sessionWatch.get(sessionId)?.();
-    sessionWatch.delete(sessionId);
-    turnFailureWatch.get(sessionId)?.();
-    turnFailureWatch.delete(sessionId);
     reportedTurnErrors.delete(sessionId);
 
     const { agent_id } = await rt.agents.resume({ session_id: sessionId });
@@ -3541,18 +3505,6 @@ ipcMain.handle(
     await rt.agents.clearQueued({ agent_id });
     await ensureSessionWatch(sessionId);
     watchTurnFailure(sessionId);
-
-    /*
-     * 无法回退的文件交给模型处理：注入一段**只进本轮上下文**的宿主提示
-     * （经 systemPrompt 的 injected_* 变量进入请求），让它在回复里说清楚
-     * 哪些改动没撤销、并把需要的内容重新生成出来。
-     */
-    if (unrestoredPaths.length > 0) {
-      await rt.agents.inject({
-        agent_id,
-        content: [{ type: "text", text: rewindNotice(unrestoredPaths) }],
-      });
-    }
 
     const receipt = await rt.agents.followup({
       agent_id,
@@ -3562,7 +3514,7 @@ ipcMain.handle(
     return {
       ...receipt,
       agent_id,
-      rewind: { ...rewound, restored: restoredPaths, removed: removedPaths, unrestored: unrestoredPaths },
+      rewind: { ...rewound, restored: restoredPaths, removed: removedPaths, unrestored: [] },
     };
   },
 );
@@ -3570,7 +3522,7 @@ ipcMain.handle(
 /**
  * 重试最后一轮：只在“这一轮没有调用过工具”时允许。
  *
- * 没有工具调用 = 没有文件副作用，可以直接把日志截回本轮之前再用原提问重发，
+ * 无工具调用时只需隐藏本轮消息并用原提问重发，
  * 不必回退文件。这能清掉模型刚才那次错误/拒绝的回答，而不是让它在下一轮继续参考。
  */
 ipcMain.handle(
@@ -3614,16 +3566,6 @@ ipcMain.handle(
 
     const rewound = await rt.sessions.rewind({ session_id: sessionId, to_seq: user.seq });
     await rt.checkpoints.discardFrom(sessionId, user.seq);
-    rt.sessions.sessionServiceFor(sessionId).append({
-      type: "session/rewound",
-      data: { toSeq: user.seq, discarded: rewound.discarded, restoredPaths: [], removedPaths: [], unrestoredPaths: [] },
-    });
-
-    // rewind 换了 store：旧订阅绑定旧 store，必须重新订阅（与编辑重发同一处理）
-    sessionWatch.get(sessionId)?.();
-    sessionWatch.delete(sessionId);
-    turnFailureWatch.get(sessionId)?.();
-    turnFailureWatch.delete(sessionId);
     reportedTurnErrors.delete(sessionId);
 
     const { agent_id } = await rt.agents.resume({ session_id: sessionId });
@@ -3639,16 +3581,6 @@ ipcMain.handle(
     return { ...receipt, agent_id, retry: { discarded: rewound.discarded } };
   },
 );
-
-/** 回退失败时给模型的宿主提示（不进用户可见消息，只进本轮系统上下文）。 */
-function rewindNotice(paths: readonly string[]): string {
-  return [
-    "宿主提示（不是用户的新消息）：用户撤回了上一轮任务并重写了提问，相关记录已删除。",
-    "上一轮修改过、但无法自动回退的文件：",
-    ...paths.map((path) => `- ${path}`),
-    "如果本次任务涉及这些文件，请重新生成它们；并在最终回复里明确告知用户哪些改动没能回退。",
-  ].join("\n");
-}
 
 ipcMain.handle(
   "lcode:agent.cancel",

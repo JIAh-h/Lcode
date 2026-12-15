@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { canonicalPath } from '@lcode/fs'
+import type { FsMutationRecorder } from '@lcode/fs'
 import { createFsMutationAuthority, createLocalFs } from '@lcode/fs-local'
 import { createLocalSubprocess } from '@lcode/subprocess-local'
 import type { SandboxMode, SandboxService, SandboxStatus } from '@lcode/sandbox'
@@ -49,6 +50,7 @@ function makeSandbox(available = true, onWrap?: (mode: SandboxMode) => void): Sa
 }
 
 function makeService(options: {
+  readonly recordMutation?: FsMutationRecorder
   readonly available?: boolean
   readonly mode?: () => SandboxMode
   readonly onWrap?: (mode: SandboxMode) => void
@@ -65,12 +67,31 @@ function makeService(options: {
     workerSource,
     mode: options.mode ?? (() => 'workspace-write'),
     mutationAuthority: authority,
+    recordMutation: options.recordMutation,
   })
   fs = service
   return { service, authority }
 }
 
 describe('fs-sandbox', () => {
+  it('沙箱内写入只把回退证据交给宿主，不透传到工具结果', async () => {
+    const before: (string | null)[] = []
+    const { service, authority } = makeService({ recordMutation: async (_, change) => {
+      before.push(change.before)
+      expect(change.afterHash).toMatch(/^[a-f0-9]{64}$/)
+    } })
+    const file = join(workspace, 'data.txt')
+    for (const callId of ['a', 'b']) {
+      const mutationAccess = { sessionId: 's1', callId }
+      authority.grant({ ...mutationAccess, paths: [canonicalPath(file)] })
+      const result = callId === 'a'
+        ? await service.write(file, 'first', { mutationAccess })
+        : await service.edit({ path: file, oldText: 'first', newText: 'second', mutationAccess })
+      expect(result).not.toHaveProperty('undo')
+    }
+    expect(before).toEqual([null, 'first'])
+  })
+
   it('工作区内读写/编辑/搜索走受控 worker', async () => {
     const { service, authority } = makeService()
     const file = join(workspace, 'src', 'a.ts')

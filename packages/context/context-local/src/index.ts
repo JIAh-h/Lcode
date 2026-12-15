@@ -43,6 +43,8 @@ interface Snapshot extends ContextSourceSnapshot {
  */
 export function registerLocalContextSources(input: {
   readonly ctx: Context
+  /** 已有记忆提供方装载根目录指令链时，保留独立的 .lcode/instructions.md。 */
+  readonly instructionChainMounted?: boolean
   /** 兼容旧宿主：没有 workspaceOf 时所有会话共用这个根 */
   readonly workspaceRoot?: string | undefined
   /** 按会话取工作区；返回 undefined 表示“未选择工作区”（桌面「最近任务」），不注入仓库上下文 */
@@ -80,7 +82,7 @@ export function registerLocalContextSources(input: {
       : input.workspaceOf(agent.sessionId)
     const key = snapshotKey(session, workspaceRoot)
     if (snapshots.get(agent.sessionId)?.key === key) return
-    const snapshot = collectSnapshot({ sessionId: agent.sessionId, session, workspaceRoot, sessions: input.sessions, key })
+    const snapshot = collectSnapshot({ sessionId: agent.sessionId, session, workspaceRoot, sessions: input.sessions, key, instructionChainMounted: input.instructionChainMounted === true })
     snapshots.set(agent.sessionId, snapshot)
     if (snapshot.sources.length > 0) session.append({ type: 'request/context', data: { sources: snapshot.sources } })
   })
@@ -103,7 +105,7 @@ function snapshotKey(session: SessionService, workspaceRoot: string | undefined)
   return `${root}:0`
 }
 
-function collectSnapshot(input: { readonly sessionId: string; readonly session: SessionService; readonly workspaceRoot: string | undefined; readonly sessions: RuntimeSessionsService; readonly key: string }): Snapshot {
+function collectSnapshot(input: { readonly sessionId: string; readonly session: SessionService; readonly workspaceRoot: string | undefined; readonly sessions: RuntimeSessionsService; readonly key: string; readonly instructionChainMounted: boolean }): Snapshot {
   const workspaceRoot = input.workspaceRoot === undefined ? undefined : resolve(input.workspaceRoot)
   const sections: string[] = []
   const sources: string[] = []
@@ -113,7 +115,10 @@ function collectSnapshot(input: { readonly sessionId: string; readonly session: 
     for (const file of ['AGENTS.md', 'CLAUDE.md', '.lcode/instructions.md']) {
       const text = readWorkspaceText(workspaceRoot, file)
       if (text === undefined) continue
-      sections.push(`### Workspace instructions: ${file}\n${text}`)
+      // 即使正文由记忆指令链注入，来源仍须出现在请求审计里。
+      if (!input.instructionChainMounted || file === '.lcode/instructions.md') {
+        sections.push(`### Workspace instructions: ${file}\n${text}`)
+      }
       sources.push(`instructions:${file}`)
     }
     const map = buildRepoMap(workspaceRoot)

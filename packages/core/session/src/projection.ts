@@ -47,7 +47,8 @@ export function deriveRequestItems(
   const keep = new Array<boolean>(items.length).fill(true)
 
   let spanStart = 0
-  let targetSeq: number | null = isUserPrompt(items[0]?.message) ? (items[0]?.sourceSeq ?? null) : null
+  // 第一个用户提问和随后每个提问都由下面的循环建立区间。
+  let targetSeq: number | null = null
   const closeSpan = (end: number): void => {
     if (end <= spanStart) return
     const marker = targetSeq === null ? undefined : markers.get(targetSeq)

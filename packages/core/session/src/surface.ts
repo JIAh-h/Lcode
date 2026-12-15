@@ -33,48 +33,24 @@ export interface VisibleSurfaceItem {
  * replace 区间按**表面项索引**计（[start, end)，左闭右开），必须落在当前 surface 范围内（I4）。
  */
 export function deriveSurfaceItems(log: readonly SessionEvent[]): SurfaceItem[] {
-  const items: SurfaceItem[] = []
+  const visible = new Set(deriveVisibleSurfaceItems(log).map(item => item.sourceSeq))
+  return log.filter(isSurfaceEvent).map(event => ({
+    message: eventToMessage(event),
+    sourceSeq: event.seq,
+    hidden: !visible.has(event.seq),
+  }))
+}
+
+/** 时间线保留压缩前内容，但不再展示已编辑重发的旧轮次。支持分页窗口。 */
+export function withoutRewoundTurns(log: readonly SessionEvent[]): readonly SessionEvent[] {
+  const result: SessionEvent[] = []
   for (const event of log) {
-    if (isSurfaceEvent(event)) {
-      items.push({
-        message: eventToMessage(event),
-        sourceSeq: event.seq,
-        hidden: false,
-      })
+    if (event.type === 'session/rewound' && isReplace(event.surfaceOp)) {
+      while (result.length && result[result.length - 1]!.seq >= event.data.toSeq) result.pop()
     }
-    // 注意：这里**不能**写成 `else if`。压缩摘要是「user/message + surfaceOp:{op:'replace'}」
-    // 的形态（06 §3.3），它既是表面事件、又携带 replace——用 else if 会让替换区间被整段忽略，
-    // 于是 `hidden` 永远为 false、I4 越界也永远查不出来。
-    if (isReplace(event.surfaceOp)) {
-      // 校验区间（I4）：必须在当前 surface 范围内
-      const { start, end } = event.surfaceOp
-      if (start < 0 || end > items.length || start >= end) {
-        throw new RangeError(
-          `surface replace 区间越界：start=${start} end=${end} surface 长度=${items.length}（不变量 I4 违规）`,
-        )
-      }
-      for (let i = start; i < end; i++) {
-        items[i] = { ...items[i]!, hidden: true }
-      }
-    }
-    if (isRestore(event.surfaceOp)) {
-      const { start, eventSeqs } = event.surfaceOp
-      if (start < 0 || start >= items.length) {
-        throw new RangeError(
-          `surface restore 区间越界：start=${start} surface 长度=${items.length}（不变量 I4 违规）`,
-        )
-      }
-      // 审计视图保留"摘要曾在第 start 位"的位置，只把被撤销的原文重新标为可见
-      items[start] = { ...items[start]!, hidden: true }
-      const wanted = new Set(eventSeqs)
-      for (let index = 0; index < items.length; index += 1) {
-        const item = items[index]
-        if (item !== undefined && wanted.has(item.sourceSeq)) items[index] = { ...item, hidden: false }
-      }
-    }
-    // 其它日志事件（chunk / tool/call / turn 边界等）不产生表面项
+    result.push(event)
   }
-  return items
+  return result
 }
 
 /**

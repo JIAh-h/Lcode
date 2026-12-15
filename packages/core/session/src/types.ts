@@ -359,6 +359,13 @@ export interface SessionEventMap {
     /** 供回放解释的补充（如 rejected / sandbox-degraded）。 */
     readonly detail?: string
   }
+  /** 文件服务实际写入时的依据。原文留在本机的检查点存储。 */
+  'checkpoint/change': {
+    readonly callId: string
+    readonly path: string
+    readonly before: string | null
+    readonly after: string
+  }
   /** 已闭合回合的文件检查点；快照内容独立保存，日志只保存可审计的索引。 */
   'checkpoint/created': {
     readonly checkpointId: string
@@ -377,8 +384,7 @@ export interface SessionEventMap {
     readonly unrestoredPaths?: readonly string[] | undefined
   }
   /**
-   * 就地回退（编辑后重发）：某个用户消息及其之后的记录已被截断，
-   * 这一条落在截断后的新尾部，用来向用户解释"刚才那轮被撤销了什么"。
+   * 编辑重发使用 surfaceOp 隐藏被撤回的消息，保留原始事件以供审计。
    *
    * 它**不是**表面事件——不进入模型历史，也不该被当成一条消息渲染。
    */

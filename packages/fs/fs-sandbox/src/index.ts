@@ -8,6 +8,7 @@ import type {
   FsGrepOpts,
   FsGrepResult,
   FsMutationAuthority,
+  FsMutationRecorder,
   FsReadOpts,
   FsReadResult,
   FsService,
@@ -39,6 +40,7 @@ export interface SandboxedFsOptions {
   /** 当前权限预设对应的沙箱档位；变化时重启 worker。 */
   readonly mode: () => SandboxMode
   readonly mutationAuthority?: FsMutationAuthority | undefined
+  readonly recordMutation?: FsMutationRecorder | undefined
   /** worker 无法启动时的诊断回调（只回调一次）。 */
   readonly onUnavailable?: ((reason: string) => void) | undefined
 }
@@ -46,6 +48,8 @@ export interface SandboxedFsOptions {
 export interface SandboxedFs extends FsService {
   dispose(): Promise<void>
 }
+
+type WithUndo<T> = T & { readonly undo?: { readonly before: string | null; readonly afterHash: string } }
 
 /** 按会话工作区取 fs；工具层用它，避免单例 fs 把 A 会话的路径当成默认工作区。 */
 export type SandboxedFsResolver = (workspaceRoot: string) => FsService
@@ -272,12 +276,15 @@ export function createSandboxedFs(options: SandboxedFsOptions): SandboxedFs {
         return await options.base.write(file, data, opts)
       }
       options.mutationAuthority?.consume(opts.mutationAccess, file)
-      return await request<FsWriteResult>(session, {
+      const { undo, ...result } = await request<WithUndo<FsWriteResult>>(session, {
         op: 'write',
+        capture: options.recordMutation !== undefined && opts.mutationAccess !== undefined,
         path: file,
         data,
         createDirs: opts.createDirs !== false,
       })
+      if (undo && opts.mutationAccess) await options.recordMutation?.(opts.mutationAccess, { path: file, ...undo })
+      return result
     },
 
     async edit(input: FsEditInput): Promise<FsEditResult> {
@@ -289,13 +296,16 @@ export function createSandboxedFs(options: SandboxedFsOptions): SandboxedFs {
         return await options.base.edit({ ...input, path: file })
       }
       options.mutationAuthority?.consume(input.mutationAccess, file)
-      return await request<FsEditResult>(session, {
+      const { undo, ...result } = await request<WithUndo<FsEditResult>>(session, {
         op: 'edit',
+        capture: options.recordMutation !== undefined && input.mutationAccess !== undefined,
         path: file,
         oldText: input.oldText,
         newText: input.newText,
         replaceAll: input.replaceAll === true,
       })
+      if (undo && input.mutationAccess) await options.recordMutation?.(input.mutationAccess, { path: file, ...undo })
+      return result
     },
 
     async glob(pattern, opts: FsGlobOpts = {}): Promise<FsGlobResult> {

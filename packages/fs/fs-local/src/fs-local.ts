@@ -8,6 +8,7 @@ import type {
   FsGrepResult,
   FsMutationAccess,
   FsMutationAuthority,
+  FsMutationRecorder,
   FsReadOpts,
   FsReadResult,
   FsRemoveResult,
@@ -21,6 +22,7 @@ import { ERROR_CODES, LcodeErrorImpl } from '@lcode/util'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
 
 /**
  * `fs-local` —— 本机文件系统实现（批次⑤）。
@@ -44,6 +46,7 @@ export interface LocalFsOptions {
   readonly workspaceRoot: string
   /** 配置后，所有 write/edit 都必须消费一次由策略层签发的精确写入许可。 */
   readonly mutationAuthority?: FsMutationAuthority | undefined
+  readonly recordMutation?: FsMutationRecorder | undefined
 }
 
 const DEFAULT_READ_LIMIT = 2000
@@ -147,10 +150,13 @@ export function createLocalFs(options: LocalFsOptions): FsService {
       }
       try {
         if (opts.createDirs !== false) await mkdir(dirname(file), { recursive: true })
-        await writeFile(file, data, 'utf8')
+        await writeFile(file, data, { encoding: 'utf8', flag: created ? 'wx' : 'w' })
       } catch (err) {
         throw ioFailed(`写入失败：${file}`, err)
       }
+      if (opts.mutationAccess) await options.recordMutation?.(opts.mutationAccess, {
+        path: file, before: created ? null : before, afterHash: createHash('sha256').update(data).digest('hex'),
+      })
       const oldLines = linesOf(before)
       return {
         path: file,
@@ -198,6 +204,9 @@ export function createLocalFs(options: LocalFsOptions): FsService {
       } catch (err) {
         throw ioFailed(`写入失败：${file}`, err)
       }
+      if (input.mutationAccess) await options.recordMutation?.(input.mutationAccess, {
+        path: file, before: text, afterHash: createHash('sha256').update(next).digest('hex'),
+      })
       return { path: file, applied: hunks.length, hunks }
     },
 

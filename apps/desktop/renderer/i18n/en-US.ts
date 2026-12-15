@@ -120,6 +120,8 @@ export const EN: Readonly<Record<string, string>> = {
   '正在压缩…': 'Compacting…',
   '当前上下文较短，无需压缩': 'Context is still short — no need to compact.',
   重试本轮: 'Retry this turn',
+  未能回退: 'could not be restored',
+  '有 {n} 个文件无法安全回退，已保留当前内容': 'Kept current contents of {n} files that could not be safely restored.',
   重试失败: 'Retry failed',
   '任务进行中，暂时无法压缩': 'A task is running — compaction is unavailable right now.',
   压缩上下文: 'Compact context',
