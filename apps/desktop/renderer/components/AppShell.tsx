@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { version as APP_VERSION } from '../../package.json'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { t } from '../i18n/index.ts'
@@ -66,7 +67,6 @@ function workspaceName(workspace: string | null): string {
 }
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
-const APP_VERSION = '0.1.0'
 /** 菜单里显示的快捷键必须和全局监听一致，避免“看起来有、按了没用”。 */
 const keyLabel = (key: string, shift = false): string =>
   IS_MAC ? `⌘${shift ? '⇧' : ''}${key}` : `Ctrl+${shift ? 'Shift+' : ''}${key}`
@@ -685,7 +685,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <aside className="side" style={{ width: leftPanel.width }}>
             <div className="side-head">
               <span className="appname">Lcode</span>
-              <span className="appver">v0.1.0</span>
+              <span className="appver">v{APP_VERSION}</span>
             </div>
             <nav className="snav">
               <a

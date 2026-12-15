@@ -6,6 +6,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
  * 契约对齐 21 §2.13 UI IPC 通道对照。
  */
 const api = {
+  sandboxed: process.sandboxed === true && process.contextIsolated === true,
   getVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
   getTheme: (): Promise<'light' | 'dark'> => ipcRenderer.invoke('app:get-theme'),
   /** 主题变化时同步窗口控制按钮（最小化/最大化/关闭）的底色与图标色 */

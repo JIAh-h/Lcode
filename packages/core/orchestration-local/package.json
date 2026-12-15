@@ -1,6 +1,6 @@
 {
   "name": "@lcode/orchestration-local",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lcode 本机跨会话编排实现（Router 派发 / Worker 独立会话，26）",
   "type": "module",
   "private": true,

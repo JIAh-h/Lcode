@@ -1,7 +1,7 @@
+import prepareElectron from './prepare-electron.cjs';
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
 /*
@@ -15,12 +15,7 @@ if (process.env.LCODE_E2E_LIVE !== "1") {
   process.exit(0);
 }
 
-const ELECTRON = fileURLToPath(
-  new URL(
-    "../../../node_modules/.pnpm/electron@33.4.11/node_modules/electron/dist/electron.exe",
-    import.meta.url,
-  ),
-);
+const ELECTRON = prepareElectron();
 const FIRST_PORT = 9231;
 const SECOND_PORT = 9232;
 const THIRD_PORT = 9233;
@@ -31,10 +26,6 @@ function launch(port, logs) {
   const child = spawn(
     ELECTRON,
     [
-      "--no-sandbox",
-      "--in-process-gpu",
-      "--disable-gpu-compositing",
-      "--disable-gpu",
       ".",
       `--remote-debugging-port=${port}`,
       ...(process.env.LCODE_ELECTRON_USER_DATA_DIR

@@ -104,6 +104,29 @@ jobs:
         id: assets
         run: node scripts/verify-release.mjs
 
+      - name: 验证 Chromium 沙箱和便携版首启、重启
+        timeout-minutes: 5
+        run: pnpm --filter @lcode/desktop probe:preload && node apps/desktop/scripts/smoke-portable.mjs --check
+
+      - name: 真实安装器从 v0.1.0 升级并读取已有会话
+        if: github.ref_name == 'v0.1.1'
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '需要临时 Windows runner' }
+          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.0.exe'
+          $dest = Join-Path $env:RUNNER_TEMP 'LcodeUpgrade'
+          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.0/Lcode-Setup-0.1.0.exe' -OutFile $old
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne 'C1DFC5AC768B265722A1431A1B792C2E23B32440502A556485D66F61873D0455') { throw '旧安装器摘要不匹配' }
+          $process = Start-Process -FilePath $old -ArgumentList '/S',"/D=$dest" -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "旧版安装失败 $($process.ExitCode)" }
+          $env:LCODE_TEST_EXE = Join-Path $dest 'Lcode.exe'
+          $env:LCODE_TEST_PREVIOUS_EXE = $env:LCODE_TEST_EXE
+          node apps/desktop/scripts/smoke-portable.mjs --check --upgrade-on-runner
+
       # ── 发布 ──
       # `latest.yml` 必须一起上传：electron-updater 靠它发现新版本，
       # 缺了这个文件，已安装的用户永远收不到更新。

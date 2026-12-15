@@ -1,3 +1,4 @@
+import prepareElectron from './prepare-electron.cjs';
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -25,21 +26,12 @@ const fakeServer = spawn(process.execPath, [FAKE_SERVER], {
   stdio: "ignore",
 });
 
-const ELECTRON = fileURLToPath(
-  new URL(
-    "../../../node_modules/.pnpm/electron@33.4.11/node_modules/electron/dist/electron.exe",
-    import.meta.url,
-  ),
-);
+const ELECTRON = prepareElectron();
 const PORT = 9223;
 
 const child = spawn(
   ELECTRON,
   [
-    "--no-sandbox",
-    "--in-process-gpu",
-    "--disable-gpu-compositing",
-    "--disable-gpu",
     ".",
     `--remote-debugging-port=${PORT}`,
     ...(process.env.LCODE_ELECTRON_USER_DATA_DIR

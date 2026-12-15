@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { version as APP_VERSION } from '../../package.json'
 import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { PluginSlot } from '../store/clientPlugins.tsx'
@@ -1826,7 +1827,7 @@ function AboutSection() {
         <div className="sh2">{t('版本信息')}</div>
         <div className="trow">
           <span className="tp">{t('当前版本')}</span>
-          <span className="tm mono">0.1.0</span>
+          <span className="tm mono">{APP_VERSION}</span>
         </div>
         <div className="trow">
           <span className="tp">{t('更新状态')}</span>

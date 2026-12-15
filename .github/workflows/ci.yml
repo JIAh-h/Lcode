@@ -121,3 +121,6 @@ jobs:
         env:
           LCODE_E2E_SANDBOX_WIN32: '1'
         run: node scripts/smoke-sandbox-win32.mjs
+
+      - name: Windows Chromium 沙箱与 preload 桥
+        run: pnpm --filter @lcode/desktop build:main && pnpm --filter @lcode/desktop probe:preload

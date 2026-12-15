@@ -1,6 +1,6 @@
 {
   "name": "@lcode/lsp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lcode 能力层接口：语言服务（服务崩溃不得杀死会话，ctx.lsp）",
   "type": "module",
   "private": true,

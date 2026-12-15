@@ -1,3 +1,4 @@
+import prepareElectron from './prepare-electron.cjs';
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,12 +23,7 @@ const FAKE_SERVER = fileURLToPath(
   new URL("./fake-model-server.mjs", import.meta.url),
 );
 
-const ELECTRON = fileURLToPath(
-  new URL(
-    "../../../node_modules/.pnpm/electron@33.4.11/node_modules/electron/dist/electron.exe",
-    import.meta.url,
-  ),
-);
+const ELECTRON = prepareElectron();
 const PORT = 9227;
 const PORT_FAKE = 8898;
 /** 工作区：冒烟期间建一个真文件让模型读 */
@@ -49,10 +45,6 @@ const fakeServer = spawn(process.execPath, [FAKE_SERVER], {
 const child = spawn(
   ELECTRON,
   [
-    "--no-sandbox",
-    "--in-process-gpu",
-    "--disable-gpu-compositing",
-    "--disable-gpu",
     ".",
     `--remote-debugging-port=${PORT}`,
     ...(process.env.LCODE_ELECTRON_USER_DATA_DIR

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/spill-local",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "超大工具结果落盘 + locator（溢出存储）",
   "type": "module",
   "private": true,

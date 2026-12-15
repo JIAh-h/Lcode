@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tool-shell",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "shell 工具消费包（21 §3.6）",
   "type": "module",
   "private": true,

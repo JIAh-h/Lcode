@@ -1,9 +1,9 @@
+import prepareElectron from './prepare-electron.cjs';
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
 /**
@@ -23,12 +23,7 @@ if (process.env.LCODE_E2E_LIVE !== "1") {
   process.exit(0);
 }
 
-const ELECTRON = fileURLToPath(
-  new URL(
-    "../../../node_modules/.pnpm/electron@33.4.11/node_modules/electron/dist/electron.exe",
-    import.meta.url,
-  ),
-);
+const ELECTRON = prepareElectron();
 // 固定端口会附着到上一次异常退出的 Electron，导致验收读到错误进程。
 // 每次运行使用独占随机端口；重开实例使用相邻的第二个端口。
 const PORT = 21000 + Math.floor(Math.random() * 3000);
@@ -49,10 +44,6 @@ process.once("exit", () => {
 const child = spawn(
   ELECTRON,
   [
-    "--no-sandbox",
-    "--in-process-gpu",
-    "--disable-gpu-compositing",
-    "--disable-gpu",
     ".",
     `--remote-debugging-port=${PORT}`,
     `--user-data-dir=${electronUserData}`,
@@ -330,10 +321,6 @@ async function verifyLiveDiffReplay(cdp) {
     reopenedChild = spawn(
     ELECTRON,
     [
-      "--no-sandbox",
-      "--in-process-gpu",
-      "--disable-gpu-compositing",
-      "--disable-gpu",
       ".",
       `--remote-debugging-port=${REOPEN_PORT}`,
       `--user-data-dir=${electronUserData}`,
@@ -653,10 +640,6 @@ live: try {
   reopenedChild = spawn(
     ELECTRON,
     [
-      "--no-sandbox",
-      "--in-process-gpu",
-      "--disable-gpu-compositing",
-      "--disable-gpu",
       ".",
       `--remote-debugging-port=${REOPEN_PORT}`,
       `--user-data-dir=${electronUserData}`,

@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 
@@ -13,7 +13,11 @@ import { fileURLToPath } from 'node:url'
  * - 重启后两项记录仍存在，证明 Electron ABI SQLite、JSONL 和配置落盘随包可用。
  */
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
-const executable = join(root, 'out', 'lcode-win32-x64', 'Lcode.exe')
+const version = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'), 'utf8')).version
+const installed = process.env.LCODE_TEST_EXE
+const previous = process.env.LCODE_TEST_PREVIOUS_EXE
+const unpacked = installed ? undefined : mkdtempSync(join(tmpdir(), 'lcode-zip-'))
+const executable = installed || join(unpacked, 'Lcode.exe')
 const userData = mkdtempSync(join(tmpdir(), 'lcode-portable-user-data-'))
 const lcodeHome = mkdtempSync(join(tmpdir(), 'lcode-portable-home-'))
 const forbiddenUiTerms = [
@@ -27,16 +31,23 @@ const jsonOutput = process.argv.includes('--json')
 
 async function main() {
 try {
-  const first = await launchPortable()
+  if (unpacked) execFileSync('tar.exe', ['-xf', join(root, 'out', 'lcode-win32-x64.zip'), '-C', unpacked])
+  const first = await launchPortable(previous || executable)
   let sessionId
   try {
     const cdp = await connect(first.port)
     try {
       const initial = await waitForRenderer(cdp)
+      if (!previous) await verifySandbox(cdp)
+      else {
+        const oldVersion = await cdp.eval('window.lcode.getVersion()')
+        if (oldVersion !== '0.1.0') throw new Error('预期从 0.1.0 升级，实际版本 ' + oldVersion)
+        report('正在用旧版写入测试数据 ' + oldVersion)
+      }
       if (!initial.bridge.session || !initial.bridge.model) throw new Error('portable preload 桥不完整')
       const hits = forbiddenUiTerms.filter((term) => initial.text.includes(term))
       if (hits.length > 0) throw new Error(`portable 首页出现内部术语：${hits.join(', ')}`)
-      const rendererFrames = await measureRendererFrames(cdp)
+      const rendererFrames = process.argv.includes('--check') ? null : await measureRendererFrames(cdp)
 
       await cdp.eval(`(async () => window.lcode.model.save({
         label: 'portable-smoke',
@@ -52,7 +63,7 @@ try {
         return created.session_id
       })()`)
       first.rendererFrames = rendererFrames
-      report(`portable 首启通过：${first.elapsedMs} ms；renderer ${rendererFrames.fps} fps（P95 ${rendererFrames.p95Ms} ms）；已写入模型和会话`)
+      report(`首启通过 ${first.elapsedMs} ms，已写入模型和会话` + (rendererFrames ? `，${rendererFrames.fps} fps（P95 ${rendererFrames.p95Ms} ms）` : ''))
     } finally {
       cdp.close()
     }
@@ -60,11 +71,23 @@ try {
     await stopPortable(first)
   }
 
-  const second = await launchPortable()
+  if (process.argv.includes('--upgrade-on-runner')) {
+    if (process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.platform !== 'win32' ||
+        !installed || installed !== previous || !process.env.RUNNER_TEMP ||
+        installed !== join(process.env.RUNNER_TEMP, 'LcodeUpgrade', 'Lcode.exe')) {
+      throw new Error('覆盖安装仅限 GitHub 临时 Windows runner 的测试目录')
+    }
+    // 旧应用已完全退出。使用同一安装路径和数据目录，验证发布的真实 NSIS 产物。
+    execFileSync(join(root, 'out', `Lcode-Setup-${version}.exe`), ['/S', '/D=' + dirname(installed)], {
+      windowsHide: true, timeout: 120_000,
+    })
+  }
+  const second = await launchPortable(executable)
   try {
     const cdp = await connect(second.port)
     try {
       await waitForRenderer(cdp)
+      await verifySandbox(cdp)
       const persisted = await cdp.eval(`(async () => ({
         models: await window.lcode.model.list(),
         defaultModel: await window.lcode.model.getDefault(),
@@ -88,6 +111,7 @@ try {
   // 清理失败只留下诊断，不能覆盖前面真正的验收失败。
   await removeTemporary(userData)
   await removeTemporary(lcodeHome)
+  if (unpacked) await removeTemporary(unpacked)
 }
 
 function report(message) {
@@ -95,12 +119,23 @@ function report(message) {
 }
 }
 
-async function launchPortable() {
+async function verifySandbox(cdp) {
+  const info = await cdp.eval(`(async () => ({
+    sandboxed: window.lcode.sandboxed, version: await window.lcode.getVersion(),
+    isolated: typeof require === 'undefined' && typeof process === 'undefined',
+  }))()`)
+  if (!info.sandboxed || !info.isolated || info.version !== version) {
+    throw new Error('安装包版本或沙箱验证失败 ' + JSON.stringify(info))
+  }
+  if (!jsonOutput) console.log('沙箱已启用，版本 ' + info.version)
+}
+
+async function launchPortable(target) {
   const port = 19000 + Math.floor(Math.random() * 1000)
   const startedAt = performance.now()
-  const child = spawn(executable, ['--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${userData}`], {
-    cwd: dirname(executable),
-    env: { ...process.env, LCODE_HOME: lcodeHome },
+  const child = spawn(target, [`--remote-debugging-port=${port}`, `--user-data-dir=${userData}`], {
+    cwd: dirname(target),
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LCODE_HOME: lcodeHome, LCODE_UPDATE_FEED: 'http://127.0.0.1:1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })

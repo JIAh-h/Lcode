@@ -1,3 +1,4 @@
+import prepareElectron from './prepare-electron.cjs';
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -23,12 +24,7 @@ const FAKE_SERVER = fileURLToPath(
   new URL("./fake-model-server.mjs", import.meta.url),
 );
 
-const ELECTRON = fileURLToPath(
-  new URL(
-    "../../../node_modules/.pnpm/electron@33.4.11/node_modules/electron/dist/electron.exe",
-    import.meta.url,
-  ),
-);
+const ELECTRON = prepareElectron();
 const PORT = 9228;
 const WORKSPACE = join(HOME, "ws");
 /** 目标：**工作区之外**（`ws` 的兄弟目录） */
@@ -62,10 +58,6 @@ const fakeServer = spawn(process.execPath, [FAKE_SERVER], {
 const child = spawn(
   ELECTRON,
   [
-    "--no-sandbox",
-    "--in-process-gpu",
-    "--disable-gpu-compositing",
-    "--disable-gpu",
     ".",
     `--remote-debugging-port=${PORT}`,
     ...(process.env.LCODE_ELECTRON_USER_DATA_DIR

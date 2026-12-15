@@ -1,5 +1,5 @@
+import prepareElectron from './prepare-electron.cjs';
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
 /**
@@ -16,21 +16,12 @@ import { setTimeout as delay } from "node:timers/promises";
 const HOME = process.env.LCODE_HOME;
 if (HOME === undefined || HOME === "") throw new Error("需要 LCODE_HOME");
 
-const ELECTRON = fileURLToPath(
-  new URL(
-    "../../../node_modules/.pnpm/electron@33.4.11/node_modules/electron/dist/electron.exe",
-    import.meta.url,
-  ),
-);
+const ELECTRON = prepareElectron();
 const PORT = 9224;
 
 const child = spawn(
   ELECTRON,
   [
-    "--no-sandbox",
-    "--in-process-gpu",
-    "--disable-gpu-compositing",
-    "--disable-gpu",
     ".",
     `--remote-debugging-port=${PORT}`,
     ...(process.env.LCODE_ELECTRON_USER_DATA_DIR

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/lsp-local",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "本地语言服务：按语言启动 LSP server，执行 definition/references/diagnostics 查询",
   "type": "module",
   "private": true,

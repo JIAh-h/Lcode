@@ -10,7 +10,7 @@ if (!process.versions.electron) {
   try {
     const env = { ...process.env }
     delete env.ELECTRON_RUN_AS_NODE
-    const result = spawnSync(require('electron'), [`--user-data-dir=${profile}`, __filename], {
+    const result = spawnSync(require('./prepare-electron.cjs')(), [`--user-data-dir=${profile}`, __filename], {
       stdio: 'inherit', windowsHide: true, timeout: 30_000, env,
     })
     if (result.error) throw result.error
@@ -20,6 +20,7 @@ if (!process.versions.electron) {
   }
 } else {
   const { app, BrowserWindow, ipcMain } = require('electron')
+  app.enableSandbox()
   app.disableHardwareAcceleration()
   app.whenReady().then(async () => {
     const window = new BrowserWindow({
@@ -34,6 +35,9 @@ if (!process.versions.electron) {
     window.webContents.on('preload-error', (_, path, error) => console.error(path, error))
     window.webContents.on('render-process-gone', (_, details) => console.error('renderer', details.reason, details.exitCode))
     await window.loadURL('data:text/html,<html></html>')
+    assert.equal(await window.webContents.executeJavaScript(
+      'window.lcode?.sandboxed === true && typeof require === "undefined" && typeof process === "undefined"'
+    ), true, '预加载脚本未在隔离的沙箱中运行')
     const calls = await window.webContents.executeJavaScript(`
       Promise.all(['rewindSend', 'retryTurn', 'restoreCheckpoint'].map(
         name => window.lcode.session[name]({ session_id: 'probe' })
