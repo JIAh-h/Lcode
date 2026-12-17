@@ -1,5 +1,15 @@
 import type { JsonValue } from '@lcode/util'
 
+export type WorkerCheck =
+  | { readonly kind: 'fileExists' | 'fileChanged' | 'changesWithin'; readonly path: string }
+  | { readonly kind: 'fileContains'; readonly path: string; readonly text: string }
+  | { readonly kind: 'commandSucceeded'; readonly command: string }
+
+export interface WorkerAcceptance {
+  readonly status: 'passed' | 'failed' | 'unverified'
+  readonly reasons: readonly string[]
+}
+
 /**
  * ────────────────────────────────────────────────────────────────
  * Lcode 事件数据模型（文档 06 §2 + 22 §5 字段字典 + 22 §6 枚举）
@@ -223,6 +233,13 @@ export interface EpochHeader {
   readonly toolsFingerprint: string
 }
 
+/** 装配请求时已读取的事件边界和附件解析结果。只保存引用。 */
+export interface RequestProjectionSnapshot {
+  readonly throughSeq: number
+  readonly activeFromSeq: number
+  readonly missingImages: readonly { readonly hash: string; readonly mediaType: string }[]
+}
+
 /** request/context 事件载荷（骨架：外部上下文来源清单） */
 export interface RequestContext {
   readonly sources: readonly string[]
@@ -277,7 +294,12 @@ export interface SessionEventMap {
     /** ⚠️ 未解析的原始 JSON 字符串，不是对象（D9：参数不可被改写） */
     readonly arguments: string
   }
-  'request/header': { readonly header: EpochHeader; readonly reason: RequestHeaderReason; readonly tail?: string }
+  'request/header': {
+    readonly header: EpochHeader
+    readonly reason: RequestHeaderReason
+    readonly tail?: string
+    readonly projection?: RequestProjectionSnapshot
+  }
   'request/context': RequestContext
   'request/retry': {
     readonly turn: number
@@ -478,6 +500,10 @@ export interface SessionEventMap {
    * （取消隔离）。**不要复用 `subagent/*` 承载 worker**，见 26 §4.1。
    */
   'worker/dispatched': {
+    readonly repairOnce?: boolean | undefined
+    readonly checks?: readonly WorkerCheck[] | undefined
+    readonly scope?: string | undefined
+    readonly doneWhen?: string | undefined
     readonly taskId: string
     readonly workerSessionId: string
     readonly task: string
@@ -493,6 +519,7 @@ export interface SessionEventMap {
    * 而是排进 Router 的队列（可能让 Router 开新一轮）。
    */
   'worker/completed': {
+    readonly acceptance?: WorkerAcceptance | undefined
     readonly taskId: string
     readonly workerSessionId: string
     readonly outcome: 'completed' | 'failed' | 'cancelled' | 'needs-input'

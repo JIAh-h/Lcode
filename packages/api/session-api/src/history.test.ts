@@ -143,6 +143,40 @@ async function appendAuditedCall(
 }
 
 describe('history.replay', () => {
+  it('使用真实请求边界并在导入时重映射边界和技能起点', async () => {
+    const { session_id } = await api.create({ cwd: '/repo/web' })
+    const start = await api.append({ session_id, type: 'turn/start', data: { turn: 1 } })
+    const content = [
+      { type: 'text' as const, text: '发出时仍可见' },
+      { type: 'skill' as const, id: 'one', name: '本轮测试', instructions: '首次请求含有此技能' },
+    ]
+    const user = await api.append({ session_id, type: 'user/message', data: { role: 'user', content } })
+    await api.append({ session_id, type: 'context/turn-marker', data: { targetSeq: user.seq, muted: true } })
+    const saved = await api.append({
+      session_id,
+      type: 'request/header',
+      data: {
+        header: firstHeader,
+        reason: 'new-epoch',
+        tail: '本次动态文本',
+        projection: { throughSeq: user.seq, activeFromSeq: start.seq, missingImages: [] },
+      } as never,
+    })
+    await api.append({ session_id, type: 'turn/end', data: { turn: 1, reason: 'completed' } })
+    const first = await api.replay({ session_id, up_to_seq: saved.seq })
+    expect(first.contextIssues).toEqual([])
+    expect(first.messages).toEqual([
+      { role: 'user', content },
+      { role: 'user', content: [{ type: 'text', text: '本次动态文本' }] },
+    ])
+
+    await api.flush({ session_id })
+    const exported = await api.export({ session_id, format: 'jsonl' })
+    const imported = await api.import({ path: exported.path })
+    const replay = await api.replay({ session_id: imported.session_id, up_to_seq: saved.seq + 1 })
+    expect(replay).toEqual(first)
+  })
+
   it('按最近请求头切片，并只派生当时已经发送过的消息', async () => {
     const { sessionId, firstHeaderSeq, secondHeaderSeq } = await seed()
 
@@ -151,6 +185,7 @@ describe('history.replay', () => {
     expect(first.header.system).toBe('你是登录流程审查助手。')
     expect(first.header.tools).toEqual([{ name: 'read', description: '读取文件', inputSchema: { type: 'object', properties: {} } }])
     expect(first.messages).toEqual([{ role: 'user', content: '先检查登录流程' }])
+    expect(first.contextIssues).toEqual([{ kind: 'legacy-context' }])
     expect(first.chunks).toEqual([{ type: 'text-delta', text: '我先检查。' }])
     expect(first.toolCalls).toEqual([
       {

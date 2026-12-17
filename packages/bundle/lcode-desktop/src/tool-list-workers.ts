@@ -1,4 +1,5 @@
 import type { Context } from '@lcode/context'
+import type { WorkerAcceptance } from '@lcode/orchestration'
 import type { ToolDefinition } from '@lcode/tools'
 
 /**
@@ -34,6 +35,7 @@ export interface ListWorkersResult {
     readonly needsInput: boolean
     readonly question?: string | undefined
     readonly outcome?: string | undefined
+    readonly acceptance?: WorkerAcceptance | undefined
     /** 已运行时长（秒）；已结束的不给 */
     readonly runningSeconds?: number | undefined
   }[]
@@ -80,7 +82,7 @@ export function createListWorkersTool(ctx: Context): ToolDefinition<ListWorkersI
        * 判据用"状态快照与上次相同且间隔很短"，而不是按轮计数：状态真变了就照常返回，
        * 状态没变才拦。这样既不误伤正常巡检，也堵住了空转。
        */
-      const snapshot = filtered.map((w) => `${w.taskId}:${w.state}:${w.needsInput === true ? 'q' : ''}`).join('|')
+      const snapshot = filtered.map((w) => JSON.stringify([w.taskId, w.state, w.needsInput, w.outcome, w.acceptance])).join('|')
       const previous = lastSnapshot.get(sessionId)
       const nowMs = Date.now()
       if (previous !== undefined && previous.snapshot === snapshot && nowMs - previous.at < REPEAT_WINDOW_MS) {
@@ -103,6 +105,7 @@ export function createListWorkersTool(ctx: Context): ToolDefinition<ListWorkersI
         needsInput: w.needsInput === true,
         ...(w.question === undefined ? {} : { question: w.question }),
         ...(w.outcome === undefined ? {} : { outcome: w.outcome }),
+        ...(w.acceptance === undefined ? {} : { acceptance: w.acceptance }),
         ...(w.state === 'running' ? { runningSeconds: Math.round((now - w.dispatchedAt) / 1000) } : {}),
       }))
       const waiting = workers.filter((w) => w.needsInput).length

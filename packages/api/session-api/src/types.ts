@@ -452,6 +452,8 @@ export interface IndexDoctorReport {
 export interface HistoryReplayInput {
   readonly session_id: string
   readonly up_to_seq: number
+  /** 指定后将原请求中已解析、且当前仍完整的图片还原成模型消息。 */
+  readonly include_image_data?: boolean | undefined
 }
 
 export interface ReplayToolCall {
@@ -475,8 +477,13 @@ export interface ReplayDecision {
 /** `history.replay` 的只读请求快照（06 §10.2）。 */
 export interface ReplaySnapshot {
   readonly header: EpochHeader
-  /** 请求头之前的表面投影，恰好是这次请求发送给模型的历史。 */
+  /** 适配器转换之前的请求消息。默认以内容寻址引用展示图片。 */
   readonly messages: readonly ModelMessage[]
+  /** 旧日志没有完整的上下文记录，或者当时成功发送的附件现在不可读。 */
+  readonly contextIssues: readonly (
+    | { readonly kind: 'legacy-context' }
+    | { readonly kind: 'attachment-unavailable'; readonly hash: string; readonly mediaType: string }
+  )[]
   readonly chunks: readonly StreamChunk[]
   readonly toolCalls: readonly ReplayToolCall[]
   readonly decisions: readonly ReplayDecision[]

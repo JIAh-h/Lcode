@@ -1,6 +1,6 @@
 {
   "name": "@lcode/llm-replay",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Lcode llm 实现包：从录制的事件流回放（无密钥可跑，快照重放的地基，文档 23 §14 批次③）",
   "type": "module",
   "private": true,

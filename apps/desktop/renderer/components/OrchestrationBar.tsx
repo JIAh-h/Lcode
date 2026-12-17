@@ -11,10 +11,7 @@ import { t } from '../i18n/index.ts'
  * 2. **停不下来**：`orchestration.cancel(taskId)` 早就实现了，但没有出口——
  *    派出去的任务收不回来，这不能上线。
  *
- * ## 为什么只显示"在途"，不显示已完成
- *
- * 已完成的通过 Router 的汇报进入对话流（那是可回放的），状态条只负责"现在还在跑的"。
- * 两者混在一起会让用户分不清"这条是历史还是正在进行"。
+ * 下拉列表同时展示在途任务和可回放的验收结果。
  */
 
 interface WorkerView {
@@ -24,6 +21,28 @@ interface WorkerView {
   readonly task: string
   readonly outcome?: 'completed' | 'failed' | 'cancelled' | 'needs-input' | undefined
   readonly preview?: boolean | undefined
+  readonly acceptance?: { readonly status: 'passed' | 'failed' | 'unverified'; readonly reasons: readonly string[] } | undefined
+}
+
+/** 缺少验收字段的旧日志保持未知，避免把执行结束展示成目标已达成。 */
+export function workerAcceptance(worker: Pick<WorkerView, 'acceptance' | 'outcome'>) {
+  return worker.acceptance ?? {
+    status: worker.outcome === 'completed' ? 'unverified' as const : undefined,
+    reasons: worker.outcome === 'completed' ? ['此记录没有任务验收结果'] : [],
+  }
+}
+
+function statusLabel(worker: WorkerView) {
+  if (worker.preview) return t('预演')
+  if (worker.state === 'interrupted') return t('已中断，待核实')
+  if (worker.outcome === 'needs-input') return t('等待回复')
+  if (worker.state === 'running') return t('运行中')
+  if (worker.outcome === 'cancelled') return t('已取消')
+  if (worker.outcome !== 'completed') return t('失败')
+  const { status } = workerAcceptance(worker)
+  if (status === 'passed') return t('验收通过')
+  if (status === 'failed') return t('验收未通过')
+  return t('执行结束，待验收')
 }
 
 interface OrchestrationBridge {
@@ -59,7 +78,9 @@ export function OrchestrationBar({ sessionId }: { readonly sessionId: string }) 
   }, [refresh])
 
   const running = workers.filter((worker) => worker.state === 'running')
-  const interrupted = workers.filter((worker) => worker.state === 'interrupted')
+  const pending = workers.filter(worker => worker.state === 'interrupted' ||
+    (worker.outcome === 'completed' && workerAcceptance(worker).status === 'unverified'))
+  const failed = workers.filter(worker => worker.acceptance?.status === 'failed')
   const previews = workers.filter((worker) => worker.preview === true)
   if (workers.length === 0) return null
 
@@ -85,30 +106,20 @@ export function OrchestrationBar({ sessionId }: { readonly sessionId: string }) 
       >
         <span className="orchdot" aria-hidden="true" />
         <span>{t('worker {n}', { n: running.length })}</span>
-        {interrupted.length > 0 && <span>{t('待核实 {n}', { n: interrupted.length })}</span>}
+        {pending.length > 0 && <span>{t('待核实 {n}', { n: pending.length })}</span>}
+        {failed.length > 0 && <span>{t('验收未通过 {n}', { n: failed.length })}</span>}
         {previews.length > 0 && <span className="orchpreview">{t('预演 {n}', { n: previews.length })}</span>}
       </button>
       {open && (
-        <div className="orchpop" role="tooltip">
-          <div className="orchpop-head">{t('在途 worker')}</div>
-          {running.length === 0 && previews.length === 0 && <div className="orchpop-empty">{t('没有在跑的 worker')}</div>}
+        <div className="orchpop" role="group">
+          <div className="orchpop-head">{t('Worker 任务与验收')}</div>
           {workers.map((worker) => (
             <div className="orchrow" key={worker.taskId}>
               <span className="orchrow-task" title={worker.task}>
                 {worker.task}
               </span>
               <span className={`orchrow-state ${worker.state === 'running' ? 'live' : ''}`}>
-                {worker.preview === true
-                  ? t('预演')
-                  : worker.state === 'interrupted' ? t('已中断，待核实')
-                  : worker.outcome === 'needs-input' ? t('等待回复')
-                  : worker.state === 'running'
-                    ? t('运行中')
-                    : worker.outcome === 'completed'
-                      ? t('已完成')
-                      : worker.outcome === 'cancelled'
-                        ? t('已取消')
-                        : t('失败')}
+                {statusLabel(worker)}
               </span>
               {worker.state === 'running' && worker.preview !== true && (
                 <button
@@ -120,6 +131,12 @@ export function OrchestrationBar({ sessionId }: { readonly sessionId: string }) 
                 >
                   {t('取消')}
                 </button>
+              )}
+              {worker.state === 'settled' && workerAcceptance(worker).reasons.length > 0 && (
+                <details className="orchrow-acceptance">
+                  <summary>{t('查看原因')}</summary>
+                  {workerAcceptance(worker).reasons.map((reason, i) => <div key={i}>{reason}</div>)}
+                </details>
               )}
             </div>
           ))}

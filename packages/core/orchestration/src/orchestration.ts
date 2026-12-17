@@ -1,3 +1,5 @@
+import type { WorkerAcceptance, WorkerCheck } from '@lcode/session'
+
 /**
  * 跨会话编排的服务契约（26 §3 / §4 / §6 / §7）。
  *
@@ -15,6 +17,9 @@
 
 /** 派发请求。Router 每派一个任务就产生一次。 */
 export interface WorkerDispatchInput {
+  /** 仅在单个文件缺失且首轮没有工具调用时允许补做一次。 */
+  readonly repairOnce?: boolean | undefined
+  readonly checks?: readonly WorkerCheck[] | undefined
   /** 发起派发的 Router 会话 */
   readonly routerSessionId: string
   /** 派给 worker 的任务描述（模型可读） */
@@ -51,6 +56,7 @@ export interface WorkerDispatchReceipt {
 export type WorkerState = 'running' | 'settled' | 'interrupted'
 
 export interface WorkerStatus {
+  readonly acceptance?: WorkerAcceptance | undefined
   readonly taskId: string
   readonly workerSessionId: string
   readonly routerSessionId: string
@@ -116,6 +122,7 @@ export interface WorkerReportInput {
 export type WorkerReportKind = 'progress' | 'question' | 'done'
 
 export interface WorkerCompletion {
+  readonly acceptance?: WorkerAcceptance | undefined
   readonly taskId: string
   readonly workerSessionId: string
   readonly outcome: WorkerOutcome

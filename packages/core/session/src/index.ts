@@ -1,4 +1,6 @@
 export type {
+  WorkerAcceptance,
+  WorkerCheck,
   TurnEndReason,
   ApprovalResult,
   CardType,
@@ -19,6 +21,7 @@ export type {
   PlanArtifact,
   StreamChunk,
   EpochHeader,
+  RequestProjectionSnapshot,
   RequestToolSnapshot,
   RequestContext,
   SessionEventMap,
@@ -36,6 +39,7 @@ export { deriveSurfaceItems, deriveVisibleSurfaceItems, deriveMessages, deriveEv
 
 export type { TurnMarker, RequestProjectionOptions } from './projection.ts'
 export { deriveTurnMarkers, deriveRequestItems, isUserPrompt } from './projection.ts'
+export { mapRequestImages, missingRequestImage, requestImageKey } from './request-images.ts'
 export { deriveResumePoint, resumableEnd } from './resume.ts'
 
 export type { SessionService, SessionHandle } from './session.ts'

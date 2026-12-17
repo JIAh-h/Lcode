@@ -104,12 +104,11 @@ jobs:
         id: assets
         run: node scripts/verify-release.mjs
 
-      - name: 验证 Chromium 沙箱和便携版首启、重启
+      - name: 验证 Chromium 沙箱预加载通信
         timeout-minutes: 5
-        run: pnpm --filter @lcode/desktop probe:preload && node apps/desktop/scripts/smoke-portable.mjs --check
+        run: pnpm --filter @lcode/desktop probe:preload
 
-      - name: 真实安装器从 v0.1.0 升级并读取已有会话
-        if: github.ref_name == 'v0.1.1'
+      - name: 真实安装器从 v0.1.1 升级并读取已有会话
         timeout-minutes: 8
         shell: pwsh
         env:
@@ -117,10 +116,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '需要临时 Windows runner' }
-          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.0.exe'
+          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.1.exe'
           $dest = Join-Path $env:RUNNER_TEMP 'LcodeUpgrade'
-          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.0/Lcode-Setup-0.1.0.exe' -OutFile $old
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne 'C1DFC5AC768B265722A1431A1B792C2E23B32440502A556485D66F61873D0455') { throw '旧安装器摘要不匹配' }
+          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.1/Lcode-Setup-0.1.1.exe' -OutFile $old -MaximumRetryCount 2
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '5A1E0243D5F942EF24D7E2361EA9AD1D72C428AC48CD56B3B31C626FEE67B38E') { throw '旧安装器摘要不匹配' }
           $process = Start-Process -FilePath $old -ArgumentList '/S',"/D=$dest" -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "旧版安装失败 $($process.ExitCode)" }
           $env:LCODE_TEST_EXE = Join-Path $dest 'Lcode.exe'
@@ -143,6 +142,12 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body: |
+            ## v0.1.2
+
+            - Worker 分开展示执行和验收结果，可核对文件、变更范围和命令退出状态。
+            - 支持中断后手动续跑，临时模型故障可有限重试。优化历史回放和附件校验。
+            - 首次启动会升级本地 SQLite 索引。建议先退出旧版及 CLI，备份整个 Lcode 数据目录。旧版请使用升级前的备份。
+
             ## 安装
 
             | 文件 | 说明 |

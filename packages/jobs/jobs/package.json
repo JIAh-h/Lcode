@@ -1,6 +1,6 @@
 {
   "name": "@lcode/jobs",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Lcode 能力层接口：后台作业（输出有界缓冲，ctx.jobs）",
   "type": "module",
   "private": true,

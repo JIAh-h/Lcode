@@ -1,6 +1,6 @@
 {
   "name": "@lcode/sandbox-win32",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Windows 沙箱（AppContainer + Job Object）",
   "type": "module",
   "private": true,

@@ -764,6 +764,9 @@ importers:
       '@lcode/context':
         specifier: workspace:*
         version: link:../context
+      '@lcode/session':
+        specifier: workspace:*
+        version: link:../session
       '@lcode/util':
         specifier: workspace:*
         version: link:../../util

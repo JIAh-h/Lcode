@@ -1,4 +1,5 @@
 import type { Context } from '@lcode/context'
+import type { WorkerCheck } from '@lcode/orchestration'
 import type { ToolDefinition } from '@lcode/tools'
 
 /**
@@ -16,6 +17,8 @@ import type { ToolDefinition } from '@lcode/tools'
  */
 
 export interface DispatchWorkerInput {
+  readonly repairOnce?: boolean
+  readonly checks?: readonly WorkerCheck[]
   readonly task: string
   /** 边界：不要做什么（26 §5.5）。worker 看不到 Router 的对话，只能靠这个知道哪里不该碰 */
   readonly scope?: string
@@ -45,7 +48,23 @@ export function createDispatchWorkerTool(ctx: Context): ToolDefinition<DispatchW
       properties: {
         task: { type: 'string', description: '要派给 worker 的完整任务描述（worker 看不到当前对话，必须自包含）' },
         scope: { type: 'string', description: '边界：明确不要做什么（避免它顺手改了不该改的地方）' },
+        repairOnce: { type: 'boolean', description: '仅有单个 fileExists 条件，首轮没有调用工具且文件缺失时，可让原 worker 补做一次。默认关闭。' },
         doneWhen: { type: 'string', description: '完成判据：什么算做完、怎么验证（可检查的条件）' },
+        checks: {
+          type: 'array', maxItems: 12,
+          description: '有明确交付物时填写。新建或修改用 fileChanged，生成物存在用 fileExists，文本包含用 fileContains（需读写过），构建和测试用 commandSucceeded（工作区根目录的前台命令原文）。不额外执行命令。只有全部条件通过才可宣称指定条件已验证。',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['fileExists', 'fileChanged', 'fileContains', 'commandSucceeded', 'changesWithin'],
+                description: 'changesWithin 检查本轮文件操作是否仅涉及指定文件或目录。它不授予写入权限。' },
+              path: { type: 'string', description: '文件条件必填工作区相对路径' },
+              text: { type: 'string', description: 'fileContains 必填的非敏感文本' },
+              command: { type: 'string', description: 'commandSucceeded 必填的完整命令，不要包含凭据' },
+            },
+            required: ['kind'],
+          },
+        },
         reason: { type: 'string', description: '为什么派这个任务、为什么需要拆分（会落事件供回放）' },
       },
       required: ['task'],
@@ -70,6 +89,8 @@ export function createDispatchWorkerTool(ctx: Context): ToolDefinition<DispatchW
       const receipt = await orchestration.dispatch({
         routerSessionId: sessionId,
         task: call.parsed.task,
+        ...(call.parsed.repairOnce === true ? { repairOnce: true } : {}),
+        ...(call.parsed.checks === undefined ? {} : { checks: call.parsed.checks }),
         ...(call.parsed.scope === undefined ? {} : { scope: call.parsed.scope }),
         ...(call.parsed.doneWhen === undefined ? {} : { doneWhen: call.parsed.doneWhen }),
         ...(call.parsed.reason === undefined ? {} : { reason: call.parsed.reason }),

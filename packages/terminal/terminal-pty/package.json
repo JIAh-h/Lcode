@@ -1,6 +1,6 @@
 {
   "name": "@lcode/terminal-pty",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "PTY 终端实现",
   "type": "module",
   "private": true,

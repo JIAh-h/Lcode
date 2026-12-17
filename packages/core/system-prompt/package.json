@@ -1,6 +1,6 @@
 {
   "name": "@lcode/system-prompt",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Lcode 骨架层：把“要告诉模型的一切”装配成一次请求的 system 内容与工具 schema（文档 20 §5.2）",
   "type": "module",
   "private": true,

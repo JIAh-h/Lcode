@@ -11,6 +11,8 @@ import type { WebService } from '@lcode/web'
 import { createApprovalService } from '@lcode/approval'
 import type { ApprovalService } from '@lcode/approval'
 import { loadLog } from '@lcode/session-persistence-jsonl'
+import { attachmentPath, putAttachment } from '@lcode/session-api'
+import type { ContentBlock } from '@lcode/session'
 import { closeAllIndexDbs, openIndexDb } from '@lcode/session-persistence-sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createAgentRuntime } from './agent-runtime.ts'
@@ -176,9 +178,10 @@ async function makeRuntime(
  *
  * 这个判据也正是 UI 要用的那个：渲染层不能靠"发送成功"就当拿到了回复。
  */
-async function sendAndWait(rt: AgentRuntime, agentId: string, text: string): Promise<void> {
+async function sendAndWait(rt: AgentRuntime, agentId: string, input: string | readonly ContentBlock[]): Promise<void> {
   const status = rt.agents.watch({ agent_id: agentId })
-  const receipt = await rt.agents.followup({ agent_id: agentId, content: [{ type: 'text', text }] })
+  const content: readonly ContentBlock[] = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+  const receipt = await rt.agents.followup({ agent_id: agentId, content })
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('等待本轮结束超时（5s）')), 5000)
     const stop = status.subscribe((event) => {
@@ -205,6 +208,75 @@ async function runTurn(rt: AgentRuntime, text = '把 parse.ts 换成结构化解
 }
 
 describe('A. 对话闭环：一句话 → 回复 → 落盘 → 可查', () => {
+  it('回放与实际请求一致，覆盖附件、单轮技能、压缩、回退和重启', async () => {
+    const rt = await makeRuntime([textScript, textScript, textScript])
+    const adapter = new ReplayLlmAdapter([textScript, textScript, textScript])
+    const captured: { readonly system: string; readonly messages: readonly unknown[]; readonly tools: unknown }[] = []
+    rt.ctx.get('llm').register({
+      providerInfo: () => adapter.providerInfo(),
+      listModels: signal => adapter.listModels(signal),
+      resolveModel: selection => adapter.resolveModel(selection),
+      prepareCall: (selection, options) => adapter.prepareCall(selection, options),
+      providerRetryPolicy: () => adapter.providerRetryPolicy(),
+      stream(call, signal) {
+        captured.push(call.request.body as typeof captured[number])
+        return adapter.stream(call, signal)
+      },
+    })
+    const { session_id } = await rt.sessions.create({ cwd: '/repo/web' })
+    const { agent_id } = await rt.agents.create({ session_id })
+    const log = rt.sessions.sessionServiceFor(session_id)
+    const complete = putAttachment({ home, mediaType: 'image/png', data: 'aW1hZ2U=' })
+    const absent = putAttachment({ home, mediaType: 'image/png', data: 'YWJzZW50' })
+    const absentPath = attachmentPath({ home, ...absent })!
+    rmSync(absentPath)
+
+    await sendAndWait(rt, agent_id, [
+      { type: 'text', text: '第一问' },
+      { type: 'skill', id: 'review', name: '审查', instructions: '仅用于本轮' },
+      { type: 'image-ref', ...complete },
+      { type: 'image-ref', ...absent },
+      { type: 'file-ref', kind: 'file', path: 'src/app.ts', name: 'app.ts', content: 'const kept = true' },
+    ])
+    await sendAndWait(rt, agent_id, '等待替换的第二问')
+
+    const secondPrompt = log.events().filter(event => event.type === 'user/message').at(-1)!
+    await rt.sessions.rewind({ session_id, to_seq: secondPrompt.seq })
+    log.append({
+      type: 'user/message',
+      data: { role: 'user', content: '[Conversation summary]\n历史摘要' },
+      surfaceOp: { op: 'replace', start: 0, end: 2 },
+    })
+    await sendAndWait(rt, agent_id, '替换后的第三问')
+    const headers = log.events().filter(event => event.type === 'request/header')
+    expect(headers).toHaveLength(3)
+    expect(captured[1]?.system).toBe(captured[0]?.system)
+    expect(JSON.stringify(captured[0]?.messages)).toContain('仅用于本轮')
+    expect(JSON.stringify(captured[1]?.messages)).not.toContain('仅用于本轮')
+    expect(JSON.stringify(captured[2]?.messages)).toContain('历史摘要')
+    expect(JSON.stringify(captured[2]?.messages)).not.toContain('等待替换的第二问')
+    expect(JSON.stringify(log.events())).not.toContain('aW1hZ2U=')
+
+    await rt.sessions.flush({ session_id })
+    await rt.dispose()
+    const next = await makeRuntime([])
+    // 请求时没有的图片后来写入，不影响历史请求中原有的缺失提示。
+    writeFileSync(absentPath, Buffer.from('YWJzZW50', 'base64'))
+    for (const [index, header] of headers.entries()) {
+      const replay = await next.sessions.replay({ session_id, up_to_seq: header.seq, include_image_data: true })
+      expect(replay.contextIssues).toEqual([])
+      expect(replay.messages).toEqual(captured[index]?.messages)
+      expect(replay.header.system).toEqual(captured[index]?.system)
+      expect(replay.header.tools).toEqual(captured[index]?.tools)
+    }
+    const completePath = attachmentPath({ home, ...complete })!
+    writeFileSync(completePath, '附件内容已损坏')
+    const replay = await next.sessions.replay({ session_id, up_to_seq: headers[0]!.seq, include_image_data: true })
+    expect(replay.contextIssues).toEqual([{ kind: 'attachment-unavailable', hash: complete.hash, mediaType: complete.mediaType }])
+    expect(JSON.stringify(replay.messages)).toContain('"type":"image-ref"')
+    expect(JSON.stringify(replay.messages)).not.toContain('附件内容已损坏')
+  })
+
   it('跑通一轮纯对话（无工具），事件写穿到 JSONL', async () => {
     const rt = await makeRuntime([textScript])
     const sessionId = await runTurn(rt)

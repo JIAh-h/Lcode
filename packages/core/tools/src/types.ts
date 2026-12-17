@@ -9,7 +9,13 @@ import type { CardType } from '@lcode/session'
 /** 轻量 JSON Schema 子集（骨架阶段用；完整校验随批次 ⑤） */
 export interface ToolInputSchema {
   readonly type: 'object'
-  readonly properties: Readonly<Record<string, { readonly type: string; readonly description?: string; readonly enum?: readonly string[] }>>
+  readonly properties: Readonly<Record<string, {
+    readonly type: string
+    readonly description?: string
+    readonly enum?: readonly string[]
+    readonly maxItems?: number
+    readonly items?: ToolInputSchema
+  }>>
   readonly required?: readonly string[]
   readonly description?: string
 }

@@ -379,7 +379,7 @@ describe('P11-04 自动汇报（§5.4）', () => {
       .events()
       .filter((event) => event.type === 'user/message')
     // 汇报文本里带 taskId，便于追问
-    expect(userMessages.some((event) => JSON.stringify(event.data).includes('已完成'))).toBe(true)
+    expect(userMessages.some((event) => JSON.stringify(event.data).includes('待核实'))).toBe(true)
     await rt.agents.dispose({ agent_id })
   }, 20000)
 })
@@ -415,7 +415,7 @@ describe('P11-04 批处理窗口（§5.3）', () => {
     // 汇报文本里三个 taskId 都在（合并成一条而不是丢了两个）
     const userMessages = events.filter((e) => e.type === 'user/message')
     const reportText = JSON.stringify(userMessages)
-    expect(reportText).toContain('3 个 worker 已完成')
+    expect(reportText).toContain('3 个 worker 已结束（0 个通过验收）')
 
     await rt.agents.dispose({ agent_id })
   }, 30000)

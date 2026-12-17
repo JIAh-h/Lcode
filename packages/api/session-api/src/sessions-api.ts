@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import type { EpochHeader, ModelMessage, SessionEvent, SessionRole, SessionService, StreamChunk, ToolResultMessage } from '@lcode/session'
-import { InMemorySessionStore, deriveMessages, deriveVisibleSurfaceItems, deriveRequestItems } from '@lcode/session'
+import { InMemorySessionStore, deriveMessages, deriveVisibleSurfaceItems, deriveRequestItems, mapRequestImages, missingRequestImage, requestImageKey } from '@lcode/session'
 import type { EventFrame, JsonlSessionPersistence, LoadedLog } from '@lcode/session-persistence-jsonl'
 import {
   applyRetention,
@@ -35,7 +35,7 @@ import {
 import type { EventInput } from '@lcode/session'
 import type { JsonValue } from '@lcode/util'
 import { createPersistedSession } from './persisted-session.ts'
-import { attachmentPath, attachmentRefsOf, putAttachment } from './attachments.ts'
+import { attachmentPath, attachmentRefsOf, putAttachment, readAttachment } from './attachments.ts'
 import {
   ERROR_CODES,
   LcodeErrorImpl,
@@ -437,6 +437,15 @@ function toEventInput(frame: EventFrame, seqMap?: ReadonlyMap<number, number>): 
 function remapEventData(type: string, data: unknown, map: (seq: number) => number): unknown {
   if (typeof data !== 'object' || data === null) return data
   const value = data as Record<string, unknown>
+  if (type === 'request/header' && typeof value['projection'] === 'object' && value['projection'] !== null) {
+    const projection = value['projection'] as Record<string, unknown>
+    if (typeof projection['throughSeq'] === 'number' && typeof projection['activeFromSeq'] === 'number') {
+      return {
+        ...value,
+        projection: { ...projection, throughSeq: map(projection['throughSeq']), activeFromSeq: map(projection['activeFromSeq']) },
+      }
+    }
+  }
   if (type === 'context/turn-marker' && typeof value['targetSeq'] === 'number') {
     return { ...value, targetSeq: map(value['targetSeq']) }
   }
@@ -881,13 +890,30 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
       throw replayFormatUnsupported(input.session_id, input.up_to_seq)
     }
     const requestEvents = events.slice(headerIndex + 1, endIndex)
-    const prefix = events.slice(0, headerIndex)
-    const activeFromSeq = prefix.findLast(e => e.type === 'turn/start')?.seq
-    const messages = deriveRequestItems(prefix, { activeFromSeq }).map(item => item.message)
+    const projection = headerEvent.data.projection
+    const contextIssues: ReplaySnapshot['contextIssues'][number][] = []
+    if (projection === undefined) contextIssues.push({ kind: 'legacy-context' })
+    const prefix = events.slice(0, projection === undefined ? headerIndex : Math.min(headerIndex, projection.throughSeq + 1))
+    const activeFromSeq = projection?.activeFromSeq ?? prefix.findLast(e => e.type === 'turn/start')?.seq
+    const originallyMissing = new Set(projection?.missingImages.map(requestImageKey))
+    const images = new Map<string, string | undefined>()
+    const messages = deriveRequestItems(prefix, { activeFromSeq }).map(item => mapRequestImages(item.message, ref => {
+      if (projection === undefined) return ref
+      const key = requestImageKey(ref)
+      if (originallyMissing.has(key)) return missingRequestImage(ref)
+      if (!images.has(key)) {
+        const data = readAttachment({ home: this.home, hash: ref.hash, mediaType: ref.mediaType })
+        if (data === undefined) contextIssues.push({ kind: 'attachment-unavailable', hash: ref.hash, mediaType: ref.mediaType })
+        images.set(key, data)
+      }
+      const data = images.get(key)
+      return input.include_image_data === true && data !== undefined ? { type: 'image', mediaType: ref.mediaType, data } : ref
+    }))
     if (headerEvent.data.tail) messages.push({ role: 'user', content: [{ type: 'text', text: headerEvent.data.tail }] })
     return {
       header: headerEvent.data.header,
       messages,
+      contextIssues,
       chunks: requestEvents.filter(isAssistantChunk).map((event) => event.data.chunk),
       toolCalls: replayToolCalls(requestEvents),
       decisions: replayDecisions(requestEvents),

@@ -1525,7 +1525,10 @@ body.noside .side { display: none; }
 .orchpop { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 40; width: 320px; padding: 6px; border: 1px solid var(--border-subtle); border-radius: var(--r3); background: var(--bg-elevated); box-shadow: var(--sh-2); }
 .orchpop-head { padding: 4px 8px 6px; color: var(--text-muted); font-size: 11px; }
 .orchpop-empty { padding: 6px 8px 8px; color: var(--text-muted); font-size: 11.5px; }
-.orchrow { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--r2); }
+.orchpop { max-height: min(54vh, 420px); overflow-y: auto; }
+.orchrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 8px; border-radius: var(--r2); }
+.orchrow-acceptance { flex-basis: 100%; color: var(--text-secondary); font-size: 11.5px; overflow-wrap: anywhere; }
+.orchrow-acceptance summary { color: var(--text-muted); cursor: pointer; }
 .orchrow:hover { background: var(--bg-inset); }
 .orchrow-task { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-primary); }
 .orchrow-state { flex: none; color: var(--text-muted); font-size: 11px; }

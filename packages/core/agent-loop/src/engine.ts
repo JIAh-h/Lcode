@@ -11,8 +11,8 @@ import type {} from "@lcode/system-prompt";
 import type { LlmAdapter, PreparedCall } from "@lcode/llm";
 import { streamWithRetry } from "@lcode/llm";
 import type { ModelSelection } from "@lcode/agent-default-model";
-import type { SessionRole, SessionService } from "@lcode/session";
-import { deriveRequestItems, deriveResumePoint, isUserPrompt } from "@lcode/session";
+import type { RequestProjectionSnapshot, SessionRole, SessionService } from "@lcode/session";
+import { deriveRequestItems, deriveResumePoint, isUserPrompt, mapRequestImages, missingRequestImage, requestImageKey } from "@lcode/session";
 import { diagnoseLoop } from "./loop-diagnosis.ts";
 import type {
   AssistantMessage,
@@ -883,8 +883,9 @@ export class TurnEngine {
     });
     const system = assembled.system;
     // 屏蔽的轮次整轮丢弃；历史技能块剥离；附件引用在发出前解析成真实内容
-    const items = deriveRequestItems(input.session.events(), { activeFromSeq: input.activeFromSeq });
-    const messages = await this.hydrateAttachments(items.map((item) => item.message));
+    const events = input.session.events();
+    const items = deriveRequestItems(events, { activeFromSeq: input.activeFromSeq });
+    const { messages, missingImages } = await this.hydrateAttachments(items.map((item) => item.message));
     /*
      * 易变上下文（任务清单 / 本轮注入）**追加在消息末尾**，不改系统提示词。
      *
@@ -924,7 +925,12 @@ export class TurnEngine {
     };
     input.session.append({
       type: "request/header",
-      data: { header, reason: headerReason(input.session.events(), header), ...(tail ? { tail } : {}) },
+      data: {
+        header,
+        reason: headerReason(events, header),
+        projection: { throughSeq: events.at(-1)!.seq, activeFromSeq: input.activeFromSeq, missingImages },
+        ...(tail ? { tail } : {}),
+      },
     });
 
     return await this.consumeStream(
@@ -1182,24 +1188,28 @@ export class TurnEngine {
    * 附件引用只在请求边界解析；日志里永远是引用，导出和回放不搬运 base64。
    * 文件丢失时降级成一条可解释的文本，而不是让整个会话无法继续。
    */
-  private async hydrateAttachments(messages: readonly ModelMessage[]): Promise<ModelMessage[]> {
-    if (!this.deps.ctx.has("attachments")) {
-      return messages.map((message) => replaceImageRefs(message, () => undefined));
+  private async hydrateAttachments(messages: readonly ModelMessage[]): Promise<{
+    messages: ModelMessage[];
+    missingImages: RequestProjectionSnapshot["missingImages"];
+  }> {
+    const resolver = this.deps.ctx.has("attachments") ? this.deps.ctx.get("attachments") : undefined;
+    const refs = new Map<string, Pick<Extract<ContentBlock, { type: "image-ref" }>, "hash" | "mediaType">>();
+    for (const message of messages) {
+      mapRequestImages(message, (ref) => {
+        refs.set(requestImageKey(ref), { hash: ref.hash, mediaType: ref.mediaType });
+        return ref;
+      });
     }
-    const resolver = this.deps.ctx.get("attachments");
-    return Promise.all(
-      messages.map(async (message) => {
-        if (typeof message.content === "string" || !message.content.some((block) => block.type === "image-ref")) {
-          return message;
-        }
-        const resolved = new Map<string, string | undefined>();
-        for (const block of message.content) {
-          if (block.type !== "image-ref") continue;
-          resolved.set(block.hash, await resolver.resolveImage({ hash: block.hash, mediaType: block.mediaType }));
-        }
-        return replaceImageRefs(message, (ref) => resolved.get(ref.hash));
-      }),
-    );
+    const images = new Map(await Promise.all([...refs].map(async ([key, ref]) =>
+      [key, await resolver?.resolveImage(ref)] as const,
+    )));
+    return {
+      missingImages: [...refs].filter(([key]) => images.get(key) === undefined).map(([, ref]) => ref),
+      messages: messages.map(message => mapRequestImages(message, (ref) => {
+        const data = images.get(requestImageKey(ref));
+        return data === undefined ? missingRequestImage(ref) : { type: "image", mediaType: ref.mediaType, data };
+      })),
+    };
   }
 }
 
@@ -1214,22 +1224,6 @@ function nextTurnNumber(events: readonly SessionEvent[]): number {
 /** UserInput → user/message 的 content（两种形态同构落盘） */
 function toMessageContent(input: UserInput): string | readonly ContentBlock[] {
   return input.kind === "text" ? input.text : input.content;
-}
-
-function replaceImageRefs(
-  message: ModelMessage,
-  resolve: (ref: Extract<ContentBlock, { type: "image-ref" }>) => string | undefined,
-): ModelMessage {
-  if (typeof message.content === "string") return message;
-  if (!message.content.some((block) => block.type === "image-ref")) return message;
-  const content = message.content.map((block): ContentBlock => {
-    if (block.type !== "image-ref") return block;
-    const data = resolve(block);
-    return data === undefined
-      ? { type: "text", text: `[图片附件缺失：${block.hash.slice(0, 12)}]` }
-      : { type: "image", mediaType: block.mediaType, data };
-  });
-  return { ...message, content } as ModelMessage;
 }
 
 function toCallSelection(selection: ModelSelection): ModelSelection {

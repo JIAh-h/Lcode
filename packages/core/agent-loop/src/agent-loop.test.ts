@@ -1400,5 +1400,34 @@ describe("技能上下文生命周期", () => {
     expect(JSON.stringify(captures[1]!.messages)).toContain('"type":"image"');
     expect(JSON.stringify(captures[1]!.messages)).toContain("BASE64DATA");
     expect(JSON.stringify(captures[1]!.messages)).toContain("图片附件缺失：cccccccccccc");
+    const header = h.session.events().findLast(event => event.type === "request/header");
+    expect(header?.data.projection?.missingImages).toEqual([{ hash: "c".repeat(64), mediaType: "image/png" }]);
+    expect(JSON.stringify(header)).not.toContain("BASE64DATA");
+  });
+
+  it("记录构建请求时的事件位置，并复现没有附件解析器时的缺失提示", async () => {
+    const h = await makeHarness(textScript("回复"));
+    const captures: CapturedRequest[] = [];
+    const inner = captureDecorator(h.adapter, captures, h.session);
+    h.ctx.get("llm").register({
+      ...inner,
+      async prepareCall(selection, options) {
+        // 准备请求期间收到新标记。此时已经组装好了当前请求消息。
+        const prompt = h.session.events().find(event => event.type === "user/message")!;
+        h.session.append({ type: "context/turn-marker", data: { targetSeq: prompt.seq, muted: true } });
+        return await inner.prepareCall(selection, options);
+      },
+    });
+    const handle = await h.loop.create({ sessionId: asSessionId("s1"), id: asAgentId("a1") });
+    const hash = "d".repeat(64);
+    await handle.followup({ kind: "content", content: [{ type: "image-ref", mediaType: "image/png", hash }] });
+    const events = h.session.events();
+    const header = events.find(event => event.type === "request/header");
+    expect(header?.data.projection).toEqual({
+      throughSeq: events.find(event => event.type === "context/turn-marker")!.seq - 1,
+      activeFromSeq: events.find(event => event.type === "turn/start")?.seq,
+      missingImages: [{ hash, mediaType: "image/png" }],
+    });
+    expect(captures[0]?.messages).toEqual([{ role: "user", content: [{ type: "text", text: "[图片附件缺失：dddddddddddd]" }] }]);
   });
 });

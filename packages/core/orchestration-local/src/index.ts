@@ -1,6 +1,7 @@
 import type { Context } from '@lcode/context'
 import type { AgentLoopRuntime } from '@lcode/agent-loop'
 import type { RuntimeSessionsService } from '@lcode/session-api'
+import { captureBaseline, checksFor, verifyChecks } from './acceptance.ts'
 import { asAgentId, asSessionId } from '@lcode/util'
 import {
   DEFAULT_MAX_CONCURRENT_WORKERS,
@@ -9,6 +10,7 @@ import type {
   OrchestrationMode,
   OrchestrationService,
   WorkerCompletion,
+  WorkerCheck,
   WorkerDispatchInput,
   WorkerDispatchReceipt,
   WorkerStatus,
@@ -32,6 +34,10 @@ interface WorkerRecord {
   /** 边界与完成判据（26 §5.5），派发时一次性确定 */
   readonly scope?: string | undefined
   readonly doneWhen?: string | undefined
+  readonly checks: readonly WorkerCheck[]
+  readonly baseline: ReadonlyMap<string, string>
+  readonly workspace?: string | undefined
+  cancelled?: boolean
   readonly dispatchedAt: number
   readonly preview: boolean
   state: 'running' | 'settled'
@@ -165,6 +171,7 @@ export function registerLocalOrchestration(
     },
 
     async dispatch(input: WorkerDispatchInput): Promise<WorkerDispatchReceipt> {
+      input = { ...input, checks: checksFor(input) }
       const sessionMode = modeFor(input.routerSessionId)
       if (sessionMode === 'off') throw new Error('跨会话编排已关闭（off）：请先切换到 observe 或 auto。')
       const taskId = `task-${++nextTaskSeq}-${Date.now().toString(36)}`
@@ -178,6 +185,8 @@ export function registerLocalOrchestration(
         const record: WorkerRecord = {
           taskId,
           workerSessionId: '',
+          checks: input.checks!,
+          baseline: new Map(),
           routerSessionId: input.routerSessionId,
           task: input.task,
           dispatchedAt: Date.now(),
@@ -221,6 +230,7 @@ export function registerLocalOrchestration(
     async cancel(taskId) {
       const found = workers.get(taskId)
       if (found === undefined || found.state !== 'running' || found.handle === undefined) return false
+      found.cancelled = true
       await found.handle.cancel('user')
       return true
     },
@@ -271,6 +281,7 @@ export function registerLocalOrchestration(
         })
         // 续跑意味着它重新"在做"，状态与遗留结论都要清掉
         record.state = 'running'
+        record.cancelled = false
         record.settled = undefined
         record.needsInput = undefined
         record.question = undefined
@@ -282,10 +293,16 @@ export function registerLocalOrchestration(
          * inflightRuns，dispose 时会等它，避免"关完还有写入"。
          */
         const run = (async () => {
-          await handle.followup({ kind: 'text', text: input.text }).catch(() => undefined)
-          settleFromSession(record, 'completed')
-          await handle.dispose()
-          record.handle = undefined
+          record.handle = handle
+          try {
+            await handle.followup({ kind: 'text', text: input.text })
+            await settleFromSession(record)
+          } catch (error) {
+            settle(record, { taskId: record.taskId, workerSessionId: record.workerSessionId, outcome: 'failed', error: String(error) })
+          } finally {
+            await handle.dispose()
+            record.handle = undefined
+          }
         })().finally(() => {
           inflightRuns.delete(run)
         })
@@ -372,6 +389,9 @@ export function registerLocalOrchestration(
       workerSessionId: created.session_id,
       routerSessionId: input.routerSessionId,
       task: input.task,
+      checks: input.checks!,
+      workspace,
+      baseline: await captureBaseline(workspace, input.checks!),
       ...(input.scope === undefined ? {} : { scope: input.scope }),
       ...(input.doneWhen === undefined ? {} : { doneWhen: input.doneWhen }),
       dispatchedAt: Date.now(),
@@ -424,10 +444,10 @@ export function registerLocalOrchestration(
       input.signal?.addEventListener('abort', onAbort, { once: true })
       try {
         await record.handle.followup({ kind: 'text', text: briefingText(record) })
+        await settleFromSession(record, input.signal, input.repairOnce === true)
       } finally {
         input.signal?.removeEventListener('abort', onAbort)
       }
-      settleFromSession(record, input.signal !== undefined && input.signal.aborted ? 'cancelled' : 'completed')
     } catch (error) {
       settle(record, {
         taskId: record.taskId,
@@ -449,19 +469,45 @@ export function registerLocalOrchestration(
    * 只给初次派发收尾的话，注入触发的那一轮跑完不会写 `worker/completed`，
    * Router 永远等不到第二次汇报（实测：注入后 worker 明明跑完了，汇报没有）。
    */
-  function settleFromSession(record: WorkerRecord, outcome: WorkerCompletion['outcome']): void {
+  async function settleFromSession(record: WorkerRecord, signal?: AbortSignal, allowRepair = false): Promise<void> {
+    let outcome: WorkerCompletion['outcome'] = 'completed'
     /*
      * 收尾读取 worker 自己的会话。它理论上总是打开着——但 dispose 期间可能
      * 已被 close，此时不该让整个收尾失败（那会把一次成功执行误报成 failed）。
      */
     const session = safeSession(options.sessions, record.workerSessionId)
+    const events = session?.events() ?? []
+    const end = events.findLast(e => e.type === 'turn/end')
+    if (!end || end.type !== 'turn/end') outcome = 'failed'
+    else if (end.data.reason !== 'completed') {
+      outcome = end.data.reason === 'error' ? 'failed' : 'cancelled'
+    }
+    const { artifacts, evidence } = collectArtifacts(events)
+    let acceptance = outcome !== 'completed' || !session
+      ? { status: 'unverified' as const, reasons: ['执行未完成或会话不可用'] }
+      : await verifyChecks(record.workspace, record.checks, record.baseline, evidence)
+    if (disposed || record.cancelled || signal?.aborted) {
+      outcome = 'cancelled'
+      acceptance = { status: 'unverified', reasons: ['执行已取消'] }
+    }
+    if (allowRepair && record.handle && !record.needsInput && acceptance.status === 'failed' &&
+        !artifacts.toolCalls && record.checks.length === 1 && record.checks[0]?.kind === 'fileExists') {
+      const text = '文件验收未通过。请核对当前工作区，仅补做原任务缺失的文件，遵守原边界和审批要求。'
+      appendToRouter(options.sessions, record.routerSessionId, {
+        type: 'worker/notified',
+        data: { taskId: record.taskId, workerSessionId: record.workerSessionId, text, reason: acceptance.reasons.join('，') },
+      })
+      await record.handle.followup({ kind: 'text', text })
+      return settleFromSession(record, signal, false)
+    }
     settle(record, {
       taskId: record.taskId,
       workerSessionId: record.workerSessionId,
       outcome,
+      acceptance,
       ...(session === undefined
         ? {}
-        : { summary: lastAssistantText(session), artifacts: collectArtifacts(session) }),
+        : { summary: lastAssistantText(session), artifacts }),
     })
   }
 
@@ -678,10 +724,11 @@ function v8HeapLimit(): number {
  */
 function briefingText(record: {
   readonly task: string
+  readonly checks: readonly WorkerCheck[]
   readonly scope?: string | undefined
   readonly doneWhen?: string | undefined
 }): string {
-  if (record.scope === undefined && record.doneWhen === undefined) return record.task
+  if (record.scope === undefined && record.doneWhen === undefined && !record.checks.length) return record.task
   const lines = [record.task]
   if (record.scope !== undefined && record.scope.trim() !== '') {
     lines.push('', `**边界（不要做）**：${record.scope}`)
@@ -689,6 +736,7 @@ function briefingText(record: {
   if (record.doneWhen !== undefined && record.doneWhen.trim() !== '') {
     lines.push('', `**完成判据**：${record.doneWhen}`)
   }
+  if (record.checks.length) lines.push('', '自动验收条件（工作区相对路径，命令按原文匹配）', JSON.stringify(record.checks))
   return lines.join('\n')
 }
 
@@ -715,7 +763,7 @@ function workerHistory(sessions: RuntimeSessionsService, routerSessionId: string
       if (!prior || prior.workerSessionId !== workerSessionId) continue
       const base = { taskId, workerSessionId, task: prior.task, routerSessionId, dispatchedAt: prior.dispatchedAt }
       result.set(taskId, event.type === 'worker/completed'
-        ? { ...base, state: 'settled', outcome: event.data.outcome, completedAt: event.time }
+        ? { ...base, state: 'settled', outcome: event.data.outcome, acceptance: event.data.acceptance, completedAt: event.time }
         : { ...base, state: 'interrupted' })
     }
   }
@@ -732,7 +780,7 @@ function toStatus(record: WorkerRecord): WorkerStatus {
     dispatchedAt: record.dispatchedAt,
     ...(record.settled === undefined
       ? {}
-      : { completedAt: Date.now(), outcome: record.settled.outcome }),
+      : { completedAt: Date.now(), outcome: record.settled.outcome, acceptance: record.settled.acceptance }),
     ...(record.preview ? { preview: true } : {}),
     // 求助状态要跟着状态一起出去：Router 靠它判断"该不该主动问一句"
     ...(record.needsInput === true ? { needsInput: true } : {}),
@@ -798,6 +846,8 @@ function writeDispatched(
       task: input.task,
       routerSessionId: input.routerSessionId,
       // 边界与完成判据也落事件：回放时要能解释"worker 被要求做到什么程度"
+      ...(input.checks?.length ? { checks: input.checks } : {}),
+      ...(input.repairOnce === true ? { repairOnce: true } : {}),
       ...(input.scope === undefined ? {} : { scope: input.scope }),
       ...(input.doneWhen === undefined ? {} : { doneWhen: input.doneWhen }),
       ...(input.reason === undefined ? {} : { reason: input.reason }),
@@ -813,6 +863,7 @@ function writeCompleted(sessions: RuntimeSessionsService, routerSessionId: strin
       taskId: completion.taskId,
       workerSessionId: completion.workerSessionId,
       outcome: completion.outcome,
+      ...(completion.acceptance ? { acceptance: completion.acceptance } : {}),
       ...(completion.summary === undefined ? {} : { summary: completion.summary }),
       ...(completion.artifacts === undefined ? {} : { artifacts: completion.artifacts }),
       ...(completion.error === undefined ? {} : { error: completion.error }),
@@ -824,7 +875,7 @@ function writeCompleted(sessions: RuntimeSessionsService, routerSessionId: strin
 function safeSession(
   sessions: RuntimeSessionsService,
   sessionId: string,
-): { deriveMessages(): readonly unknown[]; events(): readonly unknown[] } | undefined {
+): ReturnType<RuntimeSessionsService['sessionServiceFor']> | undefined {
   try {
     return sessions.sessionServiceFor(sessionId)
   } catch {
@@ -839,6 +890,7 @@ function safeSession(
  * 无事发生不需要——每次都说"我查了没什么问题"就是打扰。
  */
 function shouldReport(completion: WorkerCompletion): boolean {
+  if (completion.acceptance?.status === 'failed') return true
   if (completion.outcome !== 'completed') return true
   // 有产出：改了文件、调过工具、或给了结论
   if (completion.summary !== undefined && completion.summary.trim() !== '') return true
@@ -871,9 +923,14 @@ const REPORT_SUMMARY_MAX_BATCH = 200
  */
 function reportText(completion: WorkerCompletion, maxSummary = REPORT_SUMMARY_MAX): string {
   const verb =
-    completion.outcome === 'completed' ? '已完成' : completion.outcome === 'cancelled' ? '被取消' : '失败'
+    completion.outcome === 'completed' ? '执行已结束' : completion.outcome === 'cancelled' ? '被取消' : '失败'
   const sessionRef = completion.workerSessionId === '' ? '' : `｜会话 @session:${completion.workerSessionId}`
   const lines = [`worker ${completion.taskId} ${verb}${sessionRef}`]
+  if (completion.outcome === 'completed') {
+    const verdict = completion.acceptance
+    lines.push(verdict?.status === 'passed' ? '指定条件验收通过' :
+      (verdict?.status === 'failed' ? '验收未通过' : '待核实') + '，不能据此宣称任务完成。' + (verdict?.reasons.join('，') ?? ''))
+  }
 
   const summary = completion.summary?.trim() ?? ''
   if (summary !== '') {
@@ -901,11 +958,8 @@ function batchReportText(completions: readonly WorkerCompletion[]): string {
     return only === undefined ? '' : reportText(only)
   }
   const ordered = [...completions].sort((a, b) => rankOf(a.outcome) - rankOf(b.outcome))
-  const failed = ordered.filter((c) => c.outcome !== 'completed').length
-  const head =
-    failed === 0
-      ? `${ordered.length} 个 worker 已完成`
-      : `${ordered.length} 个 worker 已结束（${failed} 个未成功）`
+  const passed = ordered.filter(c => c.acceptance?.status === 'passed').length
+  const head = `${ordered.length} 个 worker 已结束（${passed} 个通过验收）`
   return [head, '', ...ordered.map((c) => `- ${reportText(c, REPORT_SUMMARY_MAX_BATCH).replaceAll('\n', ' ')}`)].join('\n')
 }
 
@@ -932,40 +986,62 @@ function lastAssistantText(session: { deriveMessages(): readonly unknown[] }): s
     .join('\n')
 }
 
-function collectArtifacts(session: { events(): readonly unknown[] }) {
-  const events = session.events() as readonly Record<string, unknown>[]
-  const changed: string[] = []
+type WorkerEvents = ReturnType<ReturnType<RuntimeSessionsService['sessionServiceFor']>['events']>
+
+/** 仅从本次执行的原始工具结果取证。调用参数、展示替换和上一次注入的退出码均不能证明成功。 */
+function collectArtifacts(events: WorkerEvents) {
+  const calls = new Map<string, { name: string; args: Record<string, unknown> }>()
+  const changed = new Set<string>()
+  const accessed = new Set<string>()
+  const commands = new Map<string, 'passed' | 'failed' | 'unverified'>()
+  let scopeUncertain = false
   let toolCalls = 0
   let failedToolCalls = 0
   let input: number | undefined
   let output: number | undefined
-
-  for (const event of events) {
-    const type = event['type']
-    const data = (event['data'] ?? {}) as Record<string, unknown>
-    if (type === 'tool/call') {
-      toolCalls += 1
-      const name = data['name']
-      if (name !== 'write' && name !== 'edit') continue
-      const path = parsedPath(data['arguments'])
-      if (path !== undefined && !changed.includes(path)) changed.push(path)
-      continue
+  for (const event of events.slice(Math.max(0, events.findLastIndex(e => e.type === 'turn/start')))) {
+    if (event.type === 'tool/call') {
+      toolCalls++
+      const { name, callId } = event.data
+      const args = parseRecord(event.data.arguments)
+      calls.set(callId, { name, args })
+      if (!['read', 'glob', 'grep', 'write', 'edit', 'delete'].includes(name)) scopeUncertain = true
+      if (name === 'shell' && typeof args.command === 'string') commands.set(args.command, 'unverified')
     }
-    if (type === 'tool/result') {
-      const message = data['message'] as Record<string, unknown> | undefined
-      if (data['error'] !== undefined || message?.['isError'] === true) failedToolCalls += 1
-      continue
+    if (event.type === 'tool/result' && (!event.surfaceOp || event.surfaceOp === 'append')) {
+      const { message, error } = event.data
+      const call = calls.get(message.toolCallId)
+      if (!call) continue
+      calls.delete(message.toolCallId)
+      const { name, args } = call
+      const failed = error !== undefined || message.isError
+      if (failed) failedToolCalls++
+      if (name === 'shell' && typeof args.command === 'string') {
+        const result = parseRecord(message.content)
+        if (failed) commands.set(args.command, 'failed')
+        else if (result.kind === 'foreground' && typeof result.exitCode === 'number' && !args.workdir) {
+          const ok = result.exitCode === 0 && !result.signal && !result.timedOut && !result.aborted
+          commands.set(args.command, ok ? 'passed' : 'failed')
+          if (!ok) failedToolCalls++
+        }
+      }
+      if (failed) {
+        if (name === 'write' || name === 'edit' || name === 'delete') scopeUncertain = true
+        continue
+      }
+      if (typeof args.path !== 'string') continue
+      if (name === 'write' || name === 'edit' || name === 'delete') changed.add(args.path)
+      if (name === 'write' || name === 'edit' || name === 'read') accessed.add(args.path)
     }
-    if (type === 'assistant/message') {
-      const usage = data['usage'] as Record<string, unknown> | undefined
-      if (usage === undefined) continue
-      if (typeof usage['input'] === 'number') input = (input ?? 0) + usage['input']
-      if (typeof usage['output'] === 'number') output = (output ?? 0) + usage['output']
+    if (event.type === 'assistant/message') {
+      const usage = event.data.usage
+      if (typeof usage?.input === 'number') input = (input ?? 0) + usage.input
+      if (typeof usage?.output === 'number') output = (output ?? 0) + usage.output
     }
   }
 
-  return {
-    changedPaths: changed,
+  const artifacts = {
+    changedPaths: [...changed],
     toolCalls,
     failedToolCalls,
     ...(input === undefined && output === undefined
@@ -973,15 +1049,15 @@ function collectArtifacts(session: { events(): readonly unknown[] }) {
       : { usage: { ...(input === undefined ? {} : { input }), ...(output === undefined ? {} : { output }) } }),
     events: events.length,
   }
+  return { artifacts, evidence: { changedPaths: artifacts.changedPaths, accessed, commands, scopeUncertain: scopeUncertain || calls.size > 0 } }
 }
 
-function parsedPath(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined
+function parseRecord(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string') return {}
   try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    const path = parsed['path']
-    return typeof path === 'string' && path !== '' ? path : undefined
+    const parsed: unknown = JSON.parse(raw)
+    return typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : {}
   } catch {
-    return undefined
+    return {}
   }
 }

@@ -55,7 +55,9 @@ export function readAttachment(input: {
   const path = attachmentPath(input)
   if (path === undefined) return undefined
   try {
-    return readFileSync(path).toString('base64')
+    const bytes = readFileSync(path)
+    if (createHash('sha256').update(bytes).digest('hex') !== input.hash) return undefined
+    return bytes.toString('base64')
   } catch {
     return undefined
   }
