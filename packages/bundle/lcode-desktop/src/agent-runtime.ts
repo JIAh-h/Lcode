@@ -1670,7 +1670,7 @@ async function mountDesktopSpine(
       // 那正是我们要的行为：未开放的会话没有内存镜像，也没有事件可订阅。
       return sessions.sessionServiceFor(sessionId).onEvent(handler)
     },
-    async dispose() {},
+    async dispose() { await agents.disposeAll() },
   }
 }
 

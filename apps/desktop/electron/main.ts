@@ -3653,8 +3653,10 @@ ipcMain.handle(
       throw new Error("session_id 必填");
     const rt = await agentRuntime();
     const found = await rt.agents.get({ session_id: sessionId });
-    if (found === null) return { resumed: false };
-    return rt.agents.resumeTurn({ agent_id: found.agent_id });
+    const agent = found ?? await rt.agents.resume({ session_id: sessionId });
+    await ensureSessionWatch(sessionId);
+    watchTurnFailure(sessionId);
+    return rt.agents.resumeTurn({ agent_id: agent.agent_id });
   },
 );
 

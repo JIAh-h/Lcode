@@ -48,7 +48,7 @@ export interface WorkerDispatchReceipt {
   readonly materialized: boolean
 }
 
-export type WorkerState = 'running' | 'settled'
+export type WorkerState = 'running' | 'settled' | 'interrupted'
 
 export interface WorkerStatus {
   readonly taskId: string

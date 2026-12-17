@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import type { EpochHeader, ModelMessage, SessionEvent, SessionRole, SessionService, StreamChunk, ToolResultMessage } from '@lcode/session'
-import { InMemorySessionStore, deriveMessages, deriveVisibleSurfaceItems } from '@lcode/session'
+import { InMemorySessionStore, deriveMessages, deriveVisibleSurfaceItems, deriveRequestItems } from '@lcode/session'
 import type { EventFrame, JsonlSessionPersistence, LoadedLog } from '@lcode/session-persistence-jsonl'
 import {
   applyRetention,
@@ -881,9 +881,13 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
       throw replayFormatUnsupported(input.session_id, input.up_to_seq)
     }
     const requestEvents = events.slice(headerIndex + 1, endIndex)
+    const prefix = events.slice(0, headerIndex)
+    const activeFromSeq = prefix.findLast(e => e.type === 'turn/start')?.seq
+    const messages = deriveRequestItems(prefix, { activeFromSeq }).map(item => item.message)
+    if (headerEvent.data.tail) messages.push({ role: 'user', content: [{ type: 'text', text: headerEvent.data.tail }] })
     return {
       header: headerEvent.data.header,
-      messages: deriveMessages(events.slice(0, headerIndex)),
+      messages,
       chunks: requestEvents.filter(isAssistantChunk).map((event) => event.data.chunk),
       toolCalls: replayToolCalls(requestEvents),
       decisions: replayDecisions(requestEvents),

@@ -174,7 +174,7 @@ export class LocalAgentsApi {
     return { cancelled: true }
   }
 
-  /** 恢复最近一次由用户暂停的回合；不是恢复已中断的网络流，而是基于日志续跑。 */
+  /** 根据事件日志恢复最近一次暂停、中断或暂时失败的回合。 */
   async resumeTurn(input: { readonly agent_id: string }): Promise<{ readonly resumed: boolean }> {
     const handle = this.requireHandle(input.agent_id)
     return { resumed: await handle.resumeTurn() }
@@ -208,6 +208,15 @@ export class LocalAgentsApi {
   }
 
   // ─────────── 内部 ───────────
+
+  /** 在会话存储关闭前等待工具、轮末检查点和事件写入全部收尾。 */
+  async disposeAll(): Promise<void> {
+    const results = await Promise.allSettled([...this.handles.values()].map(handle => handle.dispose()))
+    this.handles.clear()
+    this.dedupe.clear()
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+  }
 
   private loop(): AgentLoopRuntime {
     // 装配层保证 ctx.agentLoop 是 createAgentLoop 的产物（AgentLoopRuntime ⊇ AgentLoop）

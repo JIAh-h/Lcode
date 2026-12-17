@@ -162,6 +162,29 @@ const typesOf = (events: readonly { type: string }[]): string[] =>
 // ─────────── 用例 ───────────
 
 describe("批次③ · 无密钥跑通一次循环", () => {
+  it("工具成功后的请求失败只重试模型，不重复工具和历史消息", async () => {
+    const h = await makeHarness([toolScript, textScript("ok")]);
+    h.registry.register(echoTool);
+    const tool = vi.spyOn(h.registry, "execute");
+    const original = h.adapter.stream.bind(h.adapter);
+    vi.spyOn(h.adapter, "providerRetryPolicy").mockReturnValue({ maxAttempts: 3, baseDelayMs: 1, shouldRetry: () => true });
+    let attempts = 0;
+    vi.spyOn(h.adapter, "stream").mockImplementation(async function* (call, signal) {
+      if (++attempts === 2) throw new LcodeErrorImpl({
+        code: ERROR_CODES.EN_TIMEOUT, message: "timeout", userMessage: "超时", retryable: true,
+      });
+      yield* original(call, signal);
+    });
+    const handle = await h.loop.create({ sessionId: asSessionId("s1"), id: asAgentId("a1") });
+    await handle.followup({ kind: "text", text: "执行" });
+    expect(tool).toHaveBeenCalledOnce();
+    expect(attempts).toBe(3);
+    const events = h.session.events();
+    expect(events.filter(e => e.type === "request/header")).toHaveLength(2);
+    expect(events.filter(e => e.type === "request/retry")).toMatchObject([{ data: { attempt: 2, code: ERROR_CODES.EN_TIMEOUT } }]);
+    expect(events.at(-1)).toMatchObject({ type: "turn/end", data: { reason: "completed" } });
+  });
+
   it("重复工具调用经过提醒后自动暂停，用户可以继续执行", async () => {
     const repeats = Array.from({ length: REPEAT_HALT }, (_, step): ReplayScript => ({
       provider: "replay",

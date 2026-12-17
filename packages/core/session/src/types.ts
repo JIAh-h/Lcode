@@ -11,7 +11,7 @@ import type { JsonValue } from '@lcode/util'
 // ─────────── 枚举（22 §6） ───────────
 
 /** 轮结束原因（22 §6.2 会话/agent 状态） */
-export type TurnEndReason = 'completed' | 'cancelled' | 'interrupted' | 'error'
+export type TurnEndReason = 'completed' | 'cancelled' | 'interrupted' | 'aborted' | 'error'
 
 /** 审批结果四态（22 §6.5；rejected 与 cancelled 是两个不同的事实，不得合并） */
 export type ApprovalResult = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
@@ -241,8 +241,8 @@ export interface RequestContext {
  */
 export interface SessionEventMap {
   // ─────────── 结构边界 ───────────
-  'turn/start': { readonly turn: number }
-  'turn/end': { readonly turn: number; readonly reason: TurnEndReason }
+  'turn/start': { readonly turn: number; readonly resumedFrom?: number }
+  'turn/end': { readonly turn: number; readonly reason: TurnEndReason; readonly recoverable?: boolean; readonly errorCode?: string }
   'step/start': { readonly turn: number; readonly step: number }
   'step/end': { readonly turn: number; readonly step: number }
 
@@ -277,8 +277,16 @@ export interface SessionEventMap {
     /** ⚠️ 未解析的原始 JSON 字符串，不是对象（D9：参数不可被改写） */
     readonly arguments: string
   }
-  'request/header': { readonly header: EpochHeader; readonly reason: RequestHeaderReason }
+  'request/header': { readonly header: EpochHeader; readonly reason: RequestHeaderReason; readonly tail?: string }
   'request/context': RequestContext
+  'request/retry': {
+    readonly turn: number
+    readonly step: number
+    readonly attempt: number
+    readonly maxAttempts: number
+    readonly delayMs: number
+    readonly code: string
+  }
   /** 生命周期分界线：空载荷，靠位置表达含义（11 §7） */
   'session/end-seed': Record<string, never>
   /**

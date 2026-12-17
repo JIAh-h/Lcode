@@ -613,6 +613,78 @@ describe('A. 装配的接线正确性', () => {
     expect(headers[0]).not.toContain('宿主提示：a.txt 无法回退')
     expect(headers[1]).not.toContain('宿主提示：a.txt 无法回退')
     expect(headers[0]).toBe(headers[1])
+    const steps = rt.sessions.sessionServiceFor(session_id).events().filter(e => e.type === 'request/header')
+    const replay = await rt.sessions.replay({ session_id, up_to_seq: steps[0]!.seq })
+    expect(JSON.stringify(replay.messages.at(-1))).toContain('宿主提示：a.txt 无法回退')
+    expect(JSON.stringify((await rt.sessions.replay({ session_id, up_to_seq: steps[1]!.seq })).messages)).not.toContain('宿主提示')
+  })
+
+  it('重开未正常结束的任务只恢复一次，不重新派发工具或重复追加原问题', async () => {
+    const rt = await makeRuntime([])
+    const { session_id } = await rt.sessions.create({ cwd: home })
+    const log = rt.sessions.sessionServiceFor(session_id)
+    log.append({ type: 'turn/start', data: { turn: 1 } })
+    log.append({ type: 'user/message', data: { role: 'user', content: '继续检查任务' } })
+    log.append({ type: 'step/start', data: { turn: 1, step: 1 } })
+    log.append({ type: 'assistant/message', data: {
+      turn: 1, step: 1, message: { role: 'assistant', content: [
+        { type: 'tool_use', name: 'write', input: {}, id: 'pending' },
+      ] },
+    } })
+    log.append({ type: 'tool/call', data: { name: 'write', callId: 'pending', arguments: '{}', turn: 1, step: 1 } })
+    await rt.sessions.flush({ session_id })
+    await rt.dispose()
+    closeAllIndexDbs()
+
+    const next = await makeRuntime([textScript])
+    expect((await next.sessions.resume({ session_id })).repaired).toBe(true)
+    const session = next.sessions.sessionServiceFor(session_id)
+    const { agent_id } = await next.agents.resume({ session_id })
+    expect(session.events().filter(e => e.type === 'turn/start')).toHaveLength(1)
+    const finished = new Promise<void>(resolve => {
+      const stop = session.onEvent(event => {
+        if (event.type !== 'turn/end' || event.data.turn !== 2) return
+        stop()
+        resolve()
+      })
+    })
+    expect((await next.agents.resumeTurn({ agent_id })).resumed).toBe(true)
+    expect((await next.agents.resumeTurn({ agent_id })).resumed).toBe(false)
+    await finished
+    await next.sessions.flush({ session_id })
+    const events = session.events()
+    expect(events.filter(e => e.type === 'user/message')).toHaveLength(1)
+    expect(events.filter(e => e.type === 'tool/call')).toHaveLength(1)
+    expect(events.findLast(e => e.type === 'turn/start')).toMatchObject({ data: { resumedFrom: 1, turn: 2 } })
+    const header = events.findLast(e => e.type === 'request/header')!
+    expect(header.data.header.system).not.toContain('中断处继续')
+    expect(JSON.stringify((await next.sessions.replay({ session_id, up_to_seq: header.seq })).messages)).toContain('先核实')
+    expect((await next.agents.resumeTurn({ agent_id })).resumed).toBe(false)
+  })
+
+  it('Router 重启后从日志恢复历史任务，未收尾任务标记中断，不自动派发', async () => {
+    const rt = await makeRuntime([])
+    const { session_id: routerSessionId } = await rt.sessions.create({ cwd: home })
+    rt.sessionRoles.setRole(routerSessionId, 'router')
+    const session = rt.sessions.sessionServiceFor(routerSessionId)
+    for (const taskId of ['done', 'busy', 'preview']) {
+      session.append({ type: 'worker/dispatched', data: {
+        taskId, task: taskId, routerSessionId, workerSessionId: taskId === 'preview' ? '' : taskId, dispatchedAt: 1,
+      } })
+    }
+    session.append({ type: 'worker/completed', data: { taskId: 'done', workerSessionId: 'done', outcome: 'completed' } })
+    await rt.sessions.flush({ session_id: routerSessionId })
+    await rt.dispose()
+    closeAllIndexDbs()
+    const next = await makeRuntime([])
+    await next.sessions.resume({ session_id: routerSessionId })
+    expect(next.orchestration.list({ routerSessionId })).toMatchObject([
+      { taskId: 'done', outcome: 'completed', state: 'settled' },
+      { taskId: 'busy', state: 'interrupted' },
+      { taskId: 'preview', preview: true, state: 'settled' },
+    ])
+    expect(next.orchestration.running(routerSessionId)).toBe(0)
+    expect(await next.orchestration.cancel('busy')).toBe(false)
   })
 
   it('P7-01：上下文来源预计算、限于工作区并写入请求审计', async () => {

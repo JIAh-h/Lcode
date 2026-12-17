@@ -63,8 +63,9 @@ export const SQLITE_PRAGMAS: readonly string[] = [
  * | 1 | 初始 15 表 + FTS |
  * | 2 | `sessions.role`：会话角色投影（docs/26 §4.4） |
  * | 3 | `steps.cache_read_tokens`：提示缓存命中量（docs/09 §3.2.1） |
+ * | 4 | 连续流片段按范围定位，FTS 复用消息投影的虚拟分词列 |
  */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 /** 本版本迁移的可读名（写进 `schema_migrations.name`，用于日志） */
 export const SCHEMA_NAME = '0001-initial-schema'

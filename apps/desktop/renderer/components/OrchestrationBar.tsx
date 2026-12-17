@@ -20,9 +20,9 @@ import { t } from '../i18n/index.ts'
 interface WorkerView {
   readonly taskId: string
   readonly workerSessionId: string
-  readonly state: 'running' | 'settled'
+  readonly state: 'running' | 'settled' | 'interrupted'
   readonly task: string
-  readonly outcome?: 'completed' | 'failed' | 'cancelled' | undefined
+  readonly outcome?: 'completed' | 'failed' | 'cancelled' | 'needs-input' | undefined
   readonly preview?: boolean | undefined
 }
 
@@ -59,6 +59,7 @@ export function OrchestrationBar({ sessionId }: { readonly sessionId: string }) 
   }, [refresh])
 
   const running = workers.filter((worker) => worker.state === 'running')
+  const interrupted = workers.filter((worker) => worker.state === 'interrupted')
   const previews = workers.filter((worker) => worker.preview === true)
   if (workers.length === 0) return null
 
@@ -84,6 +85,7 @@ export function OrchestrationBar({ sessionId }: { readonly sessionId: string }) 
       >
         <span className="orchdot" aria-hidden="true" />
         <span>{t('worker {n}', { n: running.length })}</span>
+        {interrupted.length > 0 && <span>{t('待核实 {n}', { n: interrupted.length })}</span>}
         {previews.length > 0 && <span className="orchpreview">{t('预演 {n}', { n: previews.length })}</span>}
       </button>
       {open && (
@@ -98,6 +100,8 @@ export function OrchestrationBar({ sessionId }: { readonly sessionId: string }) 
               <span className={`orchrow-state ${worker.state === 'running' ? 'live' : ''}`}>
                 {worker.preview === true
                   ? t('预演')
+                  : worker.state === 'interrupted' ? t('已中断，待核实')
+                  : worker.outcome === 'needs-input' ? t('等待回复')
                   : worker.state === 'running'
                     ? t('运行中')
                     : worker.outcome === 'completed'

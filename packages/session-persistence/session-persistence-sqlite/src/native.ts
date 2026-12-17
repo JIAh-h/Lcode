@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type BetterSqlite3 from 'better-sqlite3'
+import { segmentForFts } from './fts.ts'
 
 /**
  * 原生模块加载（docs/24 §7.1 的落地）。
@@ -133,5 +134,7 @@ export function openDatabase(
 ): BetterSqlite3.Database {
   const Database = loadBetterSqlite3()
   const binding = nativeBindingPath()
-  return binding ? new Database(filename, { ...options, nativeBinding: binding }) : new Database(filename, options)
+  const db = binding ? new Database(filename, { ...options, nativeBinding: binding }) : new Database(filename, options)
+  db.function('lcode_segment', { deterministic: true }, segmentForFts)
+  return db
 }

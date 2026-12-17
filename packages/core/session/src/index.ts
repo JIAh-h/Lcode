@@ -36,6 +36,7 @@ export { deriveSurfaceItems, deriveVisibleSurfaceItems, deriveMessages, deriveEv
 
 export type { TurnMarker, RequestProjectionOptions } from './projection.ts'
 export { deriveTurnMarkers, deriveRequestItems, isUserPrompt } from './projection.ts'
+export { deriveResumePoint, resumableEnd } from './resume.ts'
 
 export type { SessionService, SessionHandle } from './session.ts'
 export { InMemorySessionStore } from './session.ts'

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import type { PlanArtifact, SessionEvent, TodoItem } from '@lcode/session'
+import { resumableEnd } from '@lcode/session'
 import { ComposerBar, type ComposerSendInput } from '../components/ComposerBar.tsx'
 import { ContextBar } from '../components/ContextBar.tsx'
 import { CompactionDialog } from '../components/CompactionDialog.tsx'
@@ -76,9 +77,9 @@ function workspaceTrustFrom(events: readonly SessionEvent[]): { readonly workspa
 
 /** 主操作只由持久会话边界派生，避免流式 UI 本地状态卡在“运行中”。 */
 function primaryActionFrom(events: readonly SessionEvent[]): 'send' | 'pause' | 'resume' {
-  const boundary = [...events].reverse().find((event) => event.type === 'turn/start' || event.type === 'turn/end')
+  const boundary = events.findLast(event => event.type === 'turn/start' || event.type === 'turn/end' || event.type === 'session/rewound')
   if (boundary?.type === 'turn/start') return 'pause'
-  if (boundary?.type === 'turn/end' && boundary.data.reason === 'cancelled') return 'resume'
+  if (resumableEnd(boundary)) return 'resume'
   return 'send'
 }
 
@@ -651,14 +652,9 @@ export function WorkspacePage() {
       void api
         .resume(sessionId)
         .then((result) => {
-          /*
-           * 暂停状态是引擎的**内存态**：重启应用后 `suspended` 已丢失，
-           * `resumeTurn` 会返回 false——此时“继续”按钮看似点了没反应。
-           * 如实告诉用户，并指引直接重发（原任务上下文都在历史里）。
-           */
           const record = result as { resumed?: boolean }
           if (record?.resumed === false) {
-            toast(t('没有可继续的暂停任务（重启应用后暂停状态会丢失）。直接在下方重新描述任务即可，历史上下文都在。'))
+            toast(t('当前没有可继续的任务，请检查会话状态。'))
           }
           notifySessionChanged()
         })

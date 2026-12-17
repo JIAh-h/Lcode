@@ -201,9 +201,16 @@ export function registerLocalOrchestration(
     },
 
     list(input) {
-      return [...workers.values()]
-        .filter((worker) => input?.routerSessionId === undefined || worker.routerSessionId === input.routerSessionId)
-        .map(toStatus)
+      const router = input?.routerSessionId
+      if (router === undefined) return [...workers.values()].map(toStatus)
+      const history = workerHistory(options.sessions, router)
+      for (const worker of workers.values()) {
+        if (worker.routerSessionId !== router) continue
+        const previous = history.get(worker.taskId)
+        if (previous?.state === 'settled' && worker.state === 'settled') continue
+        history.set(worker.taskId, toStatus(worker))
+      }
+      return [...history.values()]
     },
 
     status(taskId) {
@@ -683,6 +690,36 @@ function briefingText(record: {
     lines.push('', `**完成判据**：${record.doneWhen}`)
   }
   return lines.join('\n')
+}
+
+/** 重新打开 Router 后从事件读取历史。没有活句柄的未闭合任务不占用并发，也不自动派发。 */
+function workerHistory(sessions: RuntimeSessionsService, routerSessionId: string): Map<string, WorkerStatus> {
+  const result = new Map<string, WorkerStatus>()
+  let session
+  try {
+    session = sessions.sessionServiceFor(routerSessionId)
+  } catch {
+    return result
+  }
+  for (const event of session.events()) {
+    if (event.type === 'worker/dispatched') {
+      const { taskId, workerSessionId, task, dispatchedAt } = event.data
+      const base = { taskId, workerSessionId, task, dispatchedAt, routerSessionId }
+      result.set(taskId, workerSessionId === ''
+        ? { ...base, state: 'settled', preview: true, outcome: 'cancelled' }
+        : { ...base, state: 'interrupted' })
+    }
+    if (event.type === 'worker/completed' || event.type === 'worker/notified') {
+      const { taskId, workerSessionId } = event.data
+      const prior = result.get(taskId)
+      if (!prior || prior.workerSessionId !== workerSessionId) continue
+      const base = { taskId, workerSessionId, task: prior.task, routerSessionId, dispatchedAt: prior.dispatchedAt }
+      result.set(taskId, event.type === 'worker/completed'
+        ? { ...base, state: 'settled', outcome: event.data.outcome, completedAt: event.time }
+        : { ...base, state: 'interrupted' })
+    }
+  }
+  return result
 }
 
 function toStatus(record: WorkerRecord): WorkerStatus {

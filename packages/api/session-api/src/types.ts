@@ -544,7 +544,7 @@ export interface Checkpoint {
   readonly turn: number
   readonly end_seq: number
   readonly ended_at: number
-  readonly reason: 'completed' | 'cancelled' | 'interrupted' | 'error'
+  readonly reason: import('@lcode/session').TurnEndReason
 }
 
 /** `history.*` 属于 session-api 边界，而非 persistence 服务域（21 §2.12）。 */

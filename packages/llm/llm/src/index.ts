@@ -9,3 +9,4 @@ export type {
   LlmRegistry,
 } from './types.ts'
 export { InMemoryLlmRegistry } from './registry.ts'
+export { httpRetryInfo, streamWithRetry } from './retry.ts'

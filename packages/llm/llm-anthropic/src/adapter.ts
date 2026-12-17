@@ -10,6 +10,7 @@ import type {
 } from '@lcode/llm'
 import type { AssistantMessage, ContentBlock, StreamChunk, TokenUsage } from '@lcode/session'
 import { ERROR_CODES, LcodeErrorImpl } from '@lcode/util'
+import { httpRetryInfo } from '@lcode/llm'
 
 /**
  * Anthropic Messages API 适配器（自定义「Anthropic Compatible」）。
@@ -203,6 +204,7 @@ export class AnthropicCompatibleAdapter implements LlmAdapter {
       shouldRetry: (errorCode) =>
         errorCode === ERROR_CODES.EN_TIMEOUT ||
         errorCode === ERROR_CODES.EL_RATE_LIMITED ||
+        errorCode === ERROR_CODES.EL_MODEL_ERROR ||
         errorCode === ERROR_CODES.EL_ENDPOINT_UNREACHABLE,
     }
   }
@@ -497,7 +499,8 @@ async function httpError(res: Response, url: string): Promise<LcodeErrorImpl> {
     return new LcodeErrorImpl({ ...base, code: ERROR_CODES.EL_UNKNOWN_MODEL, userMessage: '接口地址或模型名不对，服务端说找不到。' })
   }
   if (status === 429) {
-    return new LcodeErrorImpl({ ...base, code: ERROR_CODES.EL_RATE_LIMITED, userMessage: '请求太频繁了，稍等一下再试。', retryable: true })
+    const retry = httpRetryInfo(res, detail)
+    return new LcodeErrorImpl({ ...base, code: ERROR_CODES.EL_RATE_LIMITED, userMessage: retry.retryable ? '请求太频繁了，稍等一下再试。' : '模型服务额度不足，请检查账户余额。', ...retry })
   }
   if (status === 400 || status === 422) {
     if (isContextOverflowText(detail)) {
@@ -505,8 +508,8 @@ async function httpError(res: Response, url: string): Promise<LcodeErrorImpl> {
     }
     return new LcodeErrorImpl({ ...base, code: ERROR_CODES.EL_MODEL_ERROR, userMessage: '模型服务说这次请求不合法（多半是参数或上下文太长）。' })
   }
-  if (status >= 500) {
-    return new LcodeErrorImpl({ ...base, code: ERROR_CODES.EL_MODEL_ERROR, userMessage: '模型服务自己出错了，稍后重试。', retryable: true })
+  if (status === 408 || status >= 500) {
+    return new LcodeErrorImpl({ ...base, code: ERROR_CODES.EL_MODEL_ERROR, userMessage: '模型服务自己出错了，稍后重试。', ...httpRetryInfo(res, detail) })
   }
   return new LcodeErrorImpl({ ...base, code: ERROR_CODES.EL_MODEL_ERROR, userMessage: '请求被模型服务拒绝了。' })
 }

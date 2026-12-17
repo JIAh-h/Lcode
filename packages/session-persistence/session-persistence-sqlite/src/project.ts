@@ -5,7 +5,7 @@ import type { EventFrame, FileHeaderFrame, LogRecordSpan } from '@lcode/session-
 import { frameToEvent, scanSpans } from '@lcode/session-persistence-jsonl'
 import type BetterSqlite3 from 'better-sqlite3'
 import { sessionLogRelPath, workspaceBucket } from '@lcode/util'
-import { segmentForFts } from './fts.ts'
+import { CHUNK_WINDOW } from './compact-index.ts'
 
 /**
  * 投影：JSONL 事实 → SQLite 索引行（文档 22 §3.2–§3.8；实施计划 T3.2–T3.4）。
@@ -120,7 +120,6 @@ export interface MessageRow {
   readonly summary: string
   readonly text_bytes: number
   /** 分词形态（只进 FTS，见 ddl.ts 文件头「第 15 项」） */
-  readonly fts_text: string
   readonly replaced_by_seq: number | null
   readonly is_active: number
   readonly created_at: number
@@ -399,16 +398,22 @@ function projectSurface(events: readonly EventFrame[]): SurfaceNode[] {
 export function projectSession(input: ProjectionInput): ProjectedSession {
   const { sessionId, header, events } = input
 
-  const logIndex: LogIndexRow[] = input.spans.map((span) => ({
-    session_id: sessionId,
-    seq: span.seq,
-    seq_last: span.seqLast,
-    kind: span.kind,
-    type: span.type,
-    byte_offset: span.byteOffset,
-    byte_length: span.byteLength,
-    created_at: input.indexedAt,
-  }))
+  const logIndex: LogIndexRow[] = []
+  for (const span of input.spans) {
+    const prev = logIndex.at(-1)
+    if (span.kind === 'event' && span.type === 'assistant/chunk' && prev?.type === span.type &&
+        (prev.kind === 'event' || prev.kind === 'chunk-run') && prev.seq_last + 1 === span.seq &&
+        prev.byte_offset + prev.byte_length === span.byteOffset &&
+        Math.floor(prev.seq / CHUNK_WINDOW) === Math.floor(span.seq / CHUNK_WINDOW)) {
+      logIndex[logIndex.length - 1] = { ...prev, kind: 'chunk-run', seq_last: span.seqLast,
+        byte_length: prev.byte_length + span.byteLength }
+    } else {
+      logIndex.push({
+        session_id: sessionId, seq: span.seq, seq_last: span.seqLast, kind: span.kind, type: span.type,
+        byte_offset: span.byteOffset, byte_length: span.byteLength, created_at: input.indexedAt,
+      })
+    }
+  }
 
   interface TurnAcc {
     row: TurnRow | null
@@ -714,7 +719,6 @@ export function projectSession(input: ProjectionInput): ProjectedSession {
     block_kind: node.blockKind,
     summary: node.summary,
     text_bytes: Buffer.byteLength(node.summary, 'utf8'),
-    fts_text: segmentForFts(node.summary),
     replaced_by_seq: node.replacedBy,
     is_active: node.active ? 1 : 0,
     created_at: node.createdAt,
@@ -826,7 +830,6 @@ const CHILD_TABLES = [
   'file_changes',
   'tool_calls',
   'checkpoints',
-  'messages_projection',
   'events',
   'steps',
   'turns',
@@ -834,7 +837,7 @@ const CHILD_TABLES = [
 ] as const
 
 /**
- * 把投影结果落库。**整会话重算 + 全量替换**（单事务），因此结果与 `projectSession` 一一对应。
+ * 单事务同步会话投影。消息按差异更新，其余子表整体替换。
  *
  * 注意 `deleted_at` / `archived_at` **不在 UPSERT 的更新列里**——它们是用户状态（软删、归档），
  * 不是从日志派生的事实；重算索引不该把它们抹掉（22 §9.5）。
@@ -875,11 +878,21 @@ export function applyProjection(db: BetterSqlite3.Database, projected: Projected
     )
     for (const row of projected.events) insertEvent.run(row as unknown as Record<string, unknown>)
 
+    // 稳定的表面前缀保持原 rowid 和 FTS 词条，只替换变化的消息并裁去旧尾部。
+    db.prepare('DELETE FROM messages_projection WHERE session_id=? AND surface_index>=?')
+      .run(sessionId, projected.messages.length)
     const insertMessage = db.prepare(
       `INSERT INTO messages_projection (session_id, surface_index, seq, role, block_kind, summary,
-                                        text_bytes, fts_text, replaced_by_seq, is_active, created_at)
+                                        text_bytes, replaced_by_seq, is_active, created_at)
        VALUES (@session_id, @surface_index, @seq, @role, @block_kind, @summary,
-               @text_bytes, @fts_text, @replaced_by_seq, @is_active, @created_at)`,
+               @text_bytes, @replaced_by_seq, @is_active, @created_at)
+       ON CONFLICT(session_id,surface_index) DO UPDATE SET
+         seq=excluded.seq, role=excluded.role, block_kind=excluded.block_kind, summary=excluded.summary,
+         text_bytes=excluded.text_bytes, replaced_by_seq=excluded.replaced_by_seq,
+         is_active=excluded.is_active, created_at=excluded.created_at
+       WHERE (seq,role,block_kind,summary,text_bytes,replaced_by_seq,is_active,created_at)
+          IS NOT (excluded.seq,excluded.role,excluded.block_kind,excluded.summary,excluded.text_bytes,
+                  excluded.replaced_by_seq,excluded.is_active,excluded.created_at)`,
     )
     for (const row of projected.messages) insertMessage.run(row as unknown as Record<string, unknown>)
 

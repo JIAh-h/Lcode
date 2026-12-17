@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
-import { deriveVisibleSurfaceItems, withoutRewoundTurns } from '@lcode/session'
+import { deriveResumePoint, deriveVisibleSurfaceItems, resumableEnd, withoutRewoundTurns } from '@lcode/session'
 import type { SessionEvent, ModelMessage, ContentBlock } from '@lcode/session'
 import { attachmentBridge, notifySessionChanged } from '../store/sessionBridge.ts'
 import { t } from '../i18n/index.ts'
@@ -700,7 +700,7 @@ export function SessionStream({
         setHasMoreEvents(openedSession.has_more_events === true)
         setEvents(unique)
         const lastTurn = [...unique].reverse().find((event) => event.type === 'turn/end')
-        setPaused(lastTurn?.type === 'turn/end' && lastTurn.data.reason === 'cancelled')
+        setPaused(resumableEnd(lastTurn))
         // 页面在轮已开跑后才挂载时，实时 `turn/start` 可能已经错过；
         // 以日志末尾结构事件恢复真实运行态，避免按钮错误地显示为“发送”。
         const lastStart = [...unique].reverse().find((event) => event.type === 'turn/start')
@@ -748,7 +748,7 @@ export function SessionStream({
         liveTurnRef.current = false
         setRunning(false)
         resetStreaming()
-        setPaused(event.data.reason === 'cancelled')
+        setPaused(resumableEnd(event))
       }
     })
 
@@ -899,7 +899,11 @@ export function SessionStream({
     return historyTurnFailed
   }, [events, failureEpoch, historyTurnFailed])
 
-  const shownError = error ?? (lastTurnFailed ? t('本轮运行失败，当前请求额度已用尽') : null)
+  const resumePoint = useMemo(() => running ? undefined : deriveResumePoint(events), [events, running])
+  const latestRequest = running && !streamingActive ? events.findLast(event =>
+    event.type === 'request/retry' || event.type === 'request/header' || event.type === 'turn/start' ||
+    event.type === 'assistant/chunk' || event.type === 'assistant/message') : undefined
+  const shownError = error ?? (!running && lastTurnFailed && !resumePoint ? t('本轮运行失败，请检查模型连接和配置。') : null)
   const toolResults = useMemo(() => {
     const result = new Map<string, { readonly result: ToolCardResult; readonly seq: number }>()
     for (const event of events) {
@@ -1678,6 +1682,16 @@ export function SessionStream({
       })}
       {/* 流式增量：`assistant/message` 一到就被清掉，避免与权威内容重复显示 */}
       {streamingActive && <StreamingAssistant store={streamStore} onGrow={scrollToBottomIfFollowing} />}
+      {latestRequest?.type === 'request/retry' && <RetryStatus key={latestRequest.seq} event={latestRequest} />}
+      {resumePoint && (
+        <div className="ssmsg ss-assistant" role="status">
+          <div className="ssbody">
+            {resumePoint.reason === 'error' ? t('模型请求失败。') : t('上次任务已暂停或中断。')}
+            {t('已记录 {n} 次成功的工具调用，可点击继续。', { n: resumePoint.completed })}
+            {resumePoint.uncertain.length > 0 && <p>{t('以下工具的执行结果待核实，继续前请确认是否已生效。')} {resumePoint.uncertain.join('、')}</p>}
+          </div>
+        </div>
+      )}
       {/*
        * 轮失败：**作为模型回复显示在流末尾**（docs/10）。
        *
@@ -1692,4 +1706,21 @@ export function SessionStream({
       )}
     </div>
   )
+}
+
+function RetryStatus({ event }: { event: SessionEvent<'request/retry'> }) {
+  const { code, attempt, maxAttempts, delayMs } = event.data
+  const deadline = event.time + delayMs
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (now >= deadline) return
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(1000, deadline - now))
+    return () => clearTimeout(timer)
+  }, [now, deadline])
+  const seconds = Math.ceil((deadline - now) / 1000)
+  if (seconds <= 0) return null
+  return <div className="ssmsg ss-assistant" role="status">
+    <div className="ssbody">{code === 'EL-RATE_LIMITED' ? t('模型服务限流。') : t('模型服务暂时不可用。')}
+      {t('{seconds} 秒后尝试第 {attempt}/{total} 次请求，暂停可取消等待。', { seconds, attempt, total: maxAttempts })}</div>
+  </div>
 }

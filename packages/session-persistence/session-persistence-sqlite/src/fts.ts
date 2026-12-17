@@ -8,14 +8,14 @@ import type BetterSqlite3 from 'better-sqlite3'
  *
  * **方案**：**逐字预分词 + 前缀 AND**（零依赖，纯字符串切分）——
  * - 写入侧：`segmentForFts()` 在每个汉字的左右插空格，得到 `把 p a r s e.ts 换 成 结 构 化 解 析`
- *   这样的文本，存进 `messages_projection.fts_text`，由触发器送进 FTS；
+ *   这样的文本，由 `messages_projection.fts_text` 虚拟列派生，通过触发器送进 FTS；
  * - 查询侧：把查询串拆成「汉字单字」与「ASCII 词」，每个加 `*` 前缀，用 AND 连接
  *   （`解* AND 析*`），于是 1/2/3 字以上中文查询都能命中。
  *
  * 代价：每字一个 token，索引体积变大 → 需与 22 §9.2 的「索引 < 日志 15%」门禁一起验（T7.3）。
  *
  * 注意：命中展示**不用** `snippet(search_index)`（分词后中文会带空格），
- * 而是用 FTS 拿 `(session_id, seq)`，再回 `messages_projection.summary` 取原样文本。
+ * 通过 FTS rowid 关联 `messages_projection` 的稳定主键，展示原文。
  */
 
 /** CJK 统一表意文字（含扩展 A 与兼容区；扩展 B 在 BMP 之外，此处不切分） */
@@ -82,12 +82,12 @@ export function searchMessages(db: BetterSqlite3.Database, query: string, opts: 
   const match = buildMatchQuery(query)
   if (match === '') return []
   const limit = opts.limit ?? 50
-  const sql = `SELECT search_index.session_id AS sessionId,
-                      search_index.seq        AS seq,
-                      search_index.role       AS role
+  const sql = `SELECT m.session_id AS sessionId, m.seq AS seq, m.role AS role
                FROM search_index
-               JOIN sessions ON sessions.session_id = search_index.session_id
+               JOIN messages_projection m ON m.id = search_index.rowid
+               JOIN sessions ON sessions.session_id = m.session_id
                WHERE search_index MATCH ?
+                 AND m.is_active=1
                  ${opts.workspace === undefined ? '' : 'AND sessions.workspace = ?'}
                  ${opts.excludeSessionId === undefined ? '' : 'AND sessions.session_id <> ?'}
                  ${opts.includeDeleted === true ? '' : 'AND sessions.deleted_at IS NULL'}

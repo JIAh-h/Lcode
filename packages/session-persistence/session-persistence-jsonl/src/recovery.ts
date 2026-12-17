@@ -38,7 +38,7 @@ export const ABORTED_BEFORE_DISPATCH = 'ABORTED_BEFORE_DISPATCH'
 export const RECOVERY_REPAIRED = 'ES-RECOVERY_REPAIRED'
 
 /** 合成收尾时写进 `tool/result.message.content` 的文本 */
-export const ABORTED_RESULT_TEXT = 'Error: tool call aborted before dispatch'
+export const ABORTED_RESULT_TEXT = 'Tool interrupted. Dispatch and side effects are unconfirmed. Verify the current state before retrying.'
 
 /** `turn/end` 在崩溃恢复时的原因（22 §6.2 `TurnEndReason` 的 `aborted`） */
 export const ABORTED_TURN_REASON = 'aborted'
@@ -69,6 +69,7 @@ export interface OpenStructures {
 }
 
 export interface UnpairedToolCall {
+  readonly declaredOnly?: boolean
   readonly callId: string
   readonly name: string
   /** 该调用所属的轮与步（合成 `tool/result` 的 data 需要） */
@@ -128,6 +129,18 @@ export function findOpenStructures(frames: readonly FrameData[]): OpenStructures
       case 'step/end':
         openStep = null
         break
+      case 'assistant/message': {
+        // 批量工具声明可能在第一项派发前就已落盘。补齐协议需要的结果，绝不执行这些调用。
+        const data = frame.data as { turn: number; step: number; message?: { content?: unknown } }
+        const content = data.message?.content
+        if (openTurn !== data.turn || !Array.isArray(content)) break
+        for (const block of content) {
+          if (block?.type !== 'tool_use' || typeof block.id !== 'string' || typeof block.name !== 'string') continue
+          if (!pending.has(block.id)) order.push(block.id)
+          pending.set(block.id, { callId: block.id, name: block.name, turn: data.turn, step: data.step, declaredOnly: true })
+        }
+        break
+      }
       case 'tool/call': {
         const d = frame.data as {
           callId: string
@@ -202,12 +215,12 @@ export function synthesizeClosers(frames: readonly FrameData[], now: number, las
         message: {
           role: 'user',
           toolCallId: call.callId,
-          content: [{ type: 'text', text: ABORTED_RESULT_TEXT }],
+          content: [{ type: 'text', text: call.declaredOnly ? 'No tool dispatch was recorded before interruption.' : ABORTED_RESULT_TEXT }],
           isError: true,
         },
         error: { name: 'AbortedBeforeDispatch', code: ABORTED_BEFORE_DISPATCH },
         // 06 §9.4：补记必须"可区分"——UI 据此在时间轴上标注"此处为恢复时补全"
-        meta: { card: 'generic', repaired: true },
+        meta: { card: 'generic', repaired: true, ...(call.declaredOnly ? { skipped: true } : {}) },
       },
     })
   }

@@ -63,10 +63,10 @@ function seedMessage(
 ): void {
   db.prepare(
     `INSERT INTO messages_projection
-       (session_id, surface_index, seq, role, block_kind, summary, text_bytes, fts_text,
+       (session_id, surface_index, seq, role, block_kind, summary, text_bytes,
         replaced_by_seq, is_active, created_at)
-     VALUES (?, ?, ?, ?, 'text', ?, ?, ?, NULL, ?, ?)`,
-  ).run(sessionId, surfaceIndex, seq, role, summary, summary.length, segmentForFts(summary), isActive,
+     VALUES (?, ?, ?, ?, 'text', ?, ?, NULL, ?, ?)`,
+  ).run(sessionId, surfaceIndex, seq, role, summary, summary.length, isActive,
     1_757_491_200_000)
 }
 
@@ -213,6 +213,37 @@ describe('T1.3 迁移器', () => {
     expect(row.version).toBe(SCHEMA_VERSION)
     const latest = MIGRATIONS[MIGRATIONS.length - 1]!
     expect(row.checksum).toBe(checksumOf(latest.sql))
+  })
+
+  it('v3 → v4 保留会话、原文、空消息过滤和连续字节范围，重开仍可检索', () => {
+    const old = openDatabase(join(home, 'index.db'))
+    applyMigrations(old, MIGRATIONS, 3)
+    expect(readSchemaVersion(old)).toBe(3)
+    seedSession(old, 'S1', 'old')
+    const insert = old.prepare('INSERT INTO session_log_index VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    old.transaction(() => {
+      for (let seq = 0; seq < 300; seq++) {
+        insert.run('S1', seq, seq, 'event', seq === 5 ? 'tool/result' : 'assistant/chunk', seq * 11, 11, 1)
+      }
+      for (const [i, summary] of ['测试保留', '已隐藏', ''].entries()) {
+        old.prepare(`INSERT INTO messages_projection
+          (session_id, surface_index, seq, role, block_kind, summary, fts_text, is_active, created_at)
+          VALUES ('S1',?,?,'user','text',?,?,?,1)`).run(i,i,summary,segmentForFts(summary),i === 1 ? 0 : 1)
+      }
+    })()
+    old.close()
+    const db = openIndexDb({ home })
+    expect(db.prepare('SELECT seq,seq_last,byte_offset,byte_length FROM session_log_index ORDER BY seq').raw().all()).toEqual([
+      [0,4,0,55], [5,5,55,11], [6,255,66,2750], [256,299,2816,484],
+    ])
+    expect(searchMessages(db,'测试')).toEqual([{ sessionId: 'S1', seq: 0, role: 'user' }])
+    expect(searchMessages(db,'已隐藏')).toEqual([])
+    expect(db.prepare('SELECT count(*) FROM search_documents').pluck().get()).toBe(1)
+    db.exec("UPDATE messages_projection SET summary='更改文本' WHERE seq=0")
+    expect(searchMessages(db,'测试')).toEqual([])
+    db.exec('VACUUM')
+    closeAllIndexDbs()
+    expect(searchMessages(openIndexDb({ home }), '更改')).toHaveLength(1)
   })
 
   it('可重入：重复调用 applyMigrations 不报错也不重复写', () => {

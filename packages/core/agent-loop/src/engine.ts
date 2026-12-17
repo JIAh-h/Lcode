@@ -9,9 +9,10 @@ import type { Context } from "@lcode/context";
 import type {} from "./attachments.ts";
 import type {} from "@lcode/system-prompt";
 import type { LlmAdapter, PreparedCall } from "@lcode/llm";
+import { streamWithRetry } from "@lcode/llm";
 import type { ModelSelection } from "@lcode/agent-default-model";
 import type { SessionRole, SessionService } from "@lcode/session";
-import { deriveRequestItems } from "@lcode/session";
+import { deriveRequestItems, deriveResumePoint, isUserPrompt } from "@lcode/session";
 import { diagnoseLoop } from "./loop-diagnosis.ts";
 import type {
   AssistantMessage,
@@ -22,7 +23,7 @@ import type {
   TurnEndReason,
 } from "@lcode/session";
 import type { ToolCall, ToolRegistry, ToolResult } from "@lcode/tools";
-import { ERROR_CODES, LcodeErrorImpl, freezeLossless } from "@lcode/util";
+import { ERROR_CODES, LcodeErrorImpl, freezeLossless, isLcodeError } from "@lcode/util";
 import {
   buildRequestBody,
   fingerprintOf,
@@ -84,8 +85,7 @@ interface QueueItem {
   /** 本轮 user/message 的 seq（轮开跑时由 runTurn 回填；排队中为 undefined） */
   userSeq?: number;
   /** 已暂停任务的续跑：保留原始用户消息，只创建一个新的执行回合。 */
-  continuation?: boolean;
-  settled?: boolean;
+  readonly resumedFrom?: number;
 }
 
 /** 入队回执（agents-api 据此补全为 docs/21 §2.0 的 EnqueueReceipt） */
@@ -136,7 +136,7 @@ const MAX_CONTEXT_RECOVERIES = 2;
  * 插话打断的工具结果必须让模型看出“是用户叫停”，而不是环境故障——
  * 否则它会把中断当成报错，盲目重试或错误地放弃（与主流产品的中断语义对齐）。
  */
-const INTERRUPTED_TOOL_TEXT = '工具调用已被用户插话打断（未完成）。如仍需要请重新调用；不要假设它已成功。';
+const INTERRUPTED_TOOL_TEXT = '工具调用已被用户插话打断。操作可能已经生效，请先核实结果，避免重复执行。';
 const SKIPPED_TOOL_TEXT = '该工具调用因用户插话被跳过，未执行。如仍需要请重新调用；不要假设它已完成。';
 
 export class TurnEngine {
@@ -161,8 +161,6 @@ export class TurnEngine {
   private inflight: Promise<TurnEndReason> | null = null;
   private cancellation: Promise<void> | null = null;
   private readonly idleWaiters: Array<() => void> = [];
-  /** 最近一个被用户暂停、尚未被续跑的回合。 */
-  private suspended: QueueItem | null = null;
   private _status: AgentStatus = "idle";
 
   constructor(
@@ -258,14 +256,14 @@ export class TurnEngine {
     const index = this.queue.findIndex((item, offset) => offset >= start && item.id === queueId);
     if (index < 0) return false;
     const removed = this.queue.splice(index, 1)[0]!;
-    this.settleItem(removed, this.cancelledError());
+    removed.settle(this.cancelledError());
     return true;
   }
 
   clearQueued(): number {
     const start = this.drainRunning ? 1 : 0;
     const removed = this.queue.splice(start);
-    for (const item of removed) this.settleItem(item, this.cancelledError());
+    for (const item of removed) item.settle(this.cancelledError());
     return removed.length;
   }
 
@@ -278,7 +276,7 @@ export class TurnEngine {
     // 立即引导：先打断当前步骤（正在跑的工具 / 正在流式生成的请求），
     // 剩余工具会在本步内补成“未执行”结果，插话在全部结果落盘后交付。
     if (mode === "interrupt") this.activeStepAbort?.abort();
-    this.settleItem(item);
+    item.settle();
     void this.deps.ctx.emit("agent/inbox", { agentId: this.inner.id, kind: "steer" });
     return true;
   }
@@ -396,16 +394,18 @@ export class TurnEngine {
     }
   }
 
-  /** 重新开始最近一次由用户暂停的任务；没有可续跑任务时返回 false。 */
+  /** 从持久化事件派生续跑点。重新打开应用后无需原进程中的 queue item。 */
   async resumeTurn(): Promise<boolean> {
     this.assertInteractive();
-    const item = this.suspended;
-    if (item === null) return false;
-
-    this.suspended = null;
-    item.continuation = true;
-    this.queue.unshift(item);
-    if (!this.drainRunning) void this.drain();
+    if (this.drainRunning) return false;
+    const events = this.deps.getSession(this.inner.sessionId).events();
+    const point = deriveResumePoint(events);
+    if (!point || !deriveRequestItems(events).some(item => isUserPrompt(item.message))) return false;
+    this.queue.unshift({
+      id: `q-${++this.nextQueueId}`, resumedFrom: point.turn, settle: () => {},
+      input: { kind: "text", text: "继续执行" },
+    });
+    void this.drain();
     return true;
   }
 
@@ -418,7 +418,7 @@ export class TurnEngine {
     // 当前轮由 runTurn 收尾；尚未开始的输入没有会话事件，直接拒绝即可。
     const from = this.drainRunning ? 1 : 0;
     const pending = this.queue.splice(from);
-    for (const item of pending) this.settleItem(item, this.cancelledError());
+    for (const item of pending) item.settle(this.cancelledError());
     if (this.drainRunning) await this.waitForIdle();
     await this.inner.dispose();
   }
@@ -436,10 +436,9 @@ export class TurnEngine {
         if (item === undefined) break;
         this.inflight = this.runTurn(item);
         const controller = this.controller;
-        let turnReason: TurnEndReason | undefined;
         try {
-          turnReason = await this.inflight;
-          this.settleItem(item);
+          await this.inflight;
+          item.settle();
         } catch (err) {
           // L3：错误向上传播给这一轮的发起方；后续排队输入一并失败（它们没机会跑了）
           //
@@ -448,10 +447,10 @@ export class TurnEngine {
           // 界面上只剩一句 `turn/end {reason:'error'}` 和一片空白。
           // 没有这行日志，"模型配好了但发不出消息"根本无从查起（实测踩过）。
           console.error("[lcode] 本轮执行失败：", err);
-          this.settleItem(item, err);
+          item.settle(err);
           const rest = this.queue.splice(1);
           /* c8 ignore next 3 -- the loop is defensive; normal failure has no pending tail */
-          for (const waiting of rest) this.settleItem(waiting, err);
+          for (const waiting of rest) waiting.settle(err);
           break;
         } finally {
           this.inflight = null;
@@ -461,9 +460,6 @@ export class TurnEngine {
         }
         if (this.pauseAfterCurrent) {
           this.pauseAfterCurrent = false;
-          if (turnReason === "cancelled" && !this.disposed) {
-            this.suspended = item;
-          }
           break;
         }
       }
@@ -485,15 +481,10 @@ export class TurnEngine {
     this.controller = new AbortController();
     const signal = this.controller.signal;
 
-    // 取消竞态：排队项还没开跑就被取消——不落任何事件（取消方已拒绝过它）
-    /* c8 ignore next 4 -- controller is created immediately before this synchronous guard */
-    if (signal.aborted) {
-      this.settleItem(item, this.cancelledError());
-      return "cancelled";
-    }
-
     const turn = nextTurnNumber(session.events());
-    const turnStart = session.append({ type: "turn/start", data: { turn } });
+    const turnStart = session.append({ type: "turn/start", data: { turn,
+      ...(item.resumedFrom === undefined ? {} : { resumedFrom: item.resumedFrom }),
+    } });
     /*
      * 本轮开始时刻（落到工具 scope 上）。
      *
@@ -506,7 +497,7 @@ export class TurnEngine {
      * 被判成旧文件。
      */
     const turnStartedAt = turnStart.time;
-    if (!item.continuation) {
+    if (item.resumedFrom === undefined) {
       const userMsg = session.append({
         type: "user/message",
         data: { role: "user", content: toMessageContent(input) },
@@ -632,7 +623,7 @@ export class TurnEngine {
               turn,
               step,
               selection: turnSelection,
-              continuation: item.continuation === true,
+              continuation: item.resumedFrom !== undefined,
               injectedVars,
               // 技能指令只在本轮生效：本轮之前的 skill 块不再进入后续请求
               activeFromSeq: turnStart.seq,
@@ -749,11 +740,8 @@ export class TurnEngine {
             tool: { callId: call.callId, name: call.name },
             message: toolResultEvent.data.message,
           });
-          if (signal.aborted) {
-            reason = "cancelled";
-            break;
-          }
-          if (!interruptedNow) continue;
+          if (signal.aborted) reason = "cancelled";
+          if (!interruptedNow && !signal.aborted) continue;
           /*
            * 剩余工具不再执行，但必须为每个 tool_use 补一条配对结果
            * （消息结构要求 tool_use 后紧跟全部 tool_result），插话才能安全交付。
@@ -784,7 +772,7 @@ export class TurnEngine {
                   isError: true,
                 },
                 error: { name: "LcodeError", code: ERROR_CODES.ET_ABORTED },
-                meta: freezeLossless({ interruptedByUser: true }),
+                meta: freezeLossless({ interruptedByUser: true, skipped: true }),
               },
             });
             await this.deps.ctx.emit('agent/tool-result-appended', {
@@ -805,7 +793,10 @@ export class TurnEngine {
     } catch (err) {
       // L3：不吞。取消以外的异常 → 轮终态 error + 向发起方再抛
       if (!signal.aborted) {
-        const end = session.append({ type: "turn/end", data: { turn, reason: "error" } });
+        const end = session.append({ type: "turn/end", data: {
+          turn, reason: "error",
+          ...(isLcodeError(err) ? { errorCode: err.code, recoverable: err.retryable } : {}),
+        } });
         await this.deps.ctx.emit('agent/turn-ended', {
           agentId: this.inner.id,
           sessionId: this.inner.sessionId,
@@ -890,9 +881,7 @@ export class TurnEngine {
         ? { variables: input.injectedVars }
         : {}),
     });
-    const system = input.continuation
-      ? `${assembled.system}\n\n上一个执行回合已被用户暂停。请基于当前对话继续未完成的任务，不要重复已经完成的工作。`
-      : assembled.system;
+    const system = assembled.system;
     // 屏蔽的轮次整轮丢弃；历史技能块剥离；附件引用在发出前解析成真实内容
     const items = deriveRequestItems(input.session.events(), { activeFromSeq: input.activeFromSeq });
     const messages = await this.hydrateAttachments(items.map((item) => item.message));
@@ -906,8 +895,12 @@ export class TurnEngine {
      * 独立成一条 user 消息而不是拼进最后一条：拼接会让那条消息内容随之下变，
      * 而消息本身也是缓存前缀的一部分。
      */
-    if (assembled.volatile !== '') {
-      messages.push({ role: 'user', content: [{ type: 'text', text: assembled.volatile }] });
+    const tail = [
+      assembled.volatile,
+      input.continuation ? "用户要求从上次中断处继续。根据已有工具结果核对进度，只做剩余工作。缺失或补记的结果无法证明操作未执行，先核实文件和外部状态。无法核实的写入、提交或发布须先询问用户，禁止直接重放。" : "",
+    ].filter(Boolean).join("\n\n");
+    if (tail !== '') {
+      messages.push({ role: 'user', content: [{ type: 'text', text: tail }] });
     }
 
     const prepared = await adapter.prepareCall(toCallSelection(input.selection), {
@@ -931,7 +924,7 @@ export class TurnEngine {
     };
     input.session.append({
       type: "request/header",
-      data: { header, reason: headerReason(input.session.events(), header) },
+      data: { header, reason: headerReason(input.session.events(), header), ...(tail ? { tail } : {}) },
     });
 
     return await this.consumeStream(
@@ -1006,7 +999,10 @@ export class TurnEngine {
     const argsByCall = new Map<string, { parts: string[] }>();
 
     try {
-      for await (const chunk of adapter.stream(call, signal)) {
+      const stream = streamWithRetry(adapter, call, signal, retry => {
+        session.append({ type: "request/retry", data: { turn, step, ...retry } });
+      });
+      for await (const chunk of stream) {
         // 取消后到达的片段不再进入日志（轮已取消；到达即事实，但取消方不再需要它们）
         if (signal.aborted) break;
         session.append({
@@ -1152,12 +1148,6 @@ export class TurnEngine {
       userMessage: "它已经被停下了。",
       retryable: false,
     });
-  }
-
-  private settleItem(item: QueueItem, err?: unknown): void {
-    if (item.settled === true) return;
-    item.settled = true;
-    item.settle(err);
   }
 
   private waitForIdle(): Promise<void> {

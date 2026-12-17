@@ -4,6 +4,41 @@ import { InMemorySessionStore } from './session.ts'
 import { deriveEventMessage, deriveSurfaceItems, withoutRewoundTurns } from './surface.ts'
 import { deriveRequestItems, deriveTurnMarkers } from './projection.ts'
 import type { SessionEvent } from './types.ts'
+import { deriveResumePoint } from './resume.ts'
+
+describe('从最后一轮事件恢复', () => {
+  it('拒绝孤立的结束事件、永久失败及已回退的回合', () => {
+    const store = makeStore()
+    store.append({ type: 'turn/end', data: { turn: 1, reason: 'aborted' } })
+    expect(deriveResumePoint(store.events())).toBeUndefined()
+    store.append({ type: 'turn/start', data: { turn: 2 } })
+    store.append({ type: 'turn/end', data: { turn: 2, reason: 'error', recoverable: false } })
+    expect(deriveResumePoint(store.events())).toBeUndefined()
+    store.append({ type: 'turn/start', data: { turn: 3 } })
+    store.append({ type: 'turn/end', data: { turn: 3, reason: 'error', recoverable: true } })
+    expect(deriveResumePoint(store.events())?.turn).toBe(3)
+    store.append({ type: 'session/rewound', data: { toSeq: 0, discarded: 4, restoredPaths: [], removedPaths: [], unrestoredPaths: [] } })
+    expect(deriveResumePoint(store.events())).toBeUndefined()
+  })
+
+  it('区分已完成、跳过、执行中取消与修复的结果，忽略表面替换', () => {
+    const store = makeStore()
+    const step = { turn: 1, step: 1 }
+    store.append({ type: 'turn/start', data: { turn: 1 } })
+    const message = (toolCallId: string, isError = true) => ({ role: 'user' as const, toolCallId, content: 'result', isError })
+    for (const name of ['read', 'write', 'shell', 'skip', 'pending']) {
+      store.append({ type: 'tool/call', data: { ...step, name, callId: name, arguments: '{}' } })
+    }
+    const error = { name: 'AbortError', code: 'ET-ABORTED' }
+    store.append({ type: 'tool/result', data: { ...step, message: message('read', false) } })
+    store.append({ type: 'tool/result', data: { ...step, message: message('write'), meta: { repaired: true } } })
+    store.append({ type: 'tool/result', data: { ...step, message: message('shell'), error } })
+    store.append({ type: 'tool/result', data: { ...step, message: message('skip'), error, meta: { skipped: true } } })
+    store.append({ type: 'tool/result', data: { ...step, message: message('read', false) }, surfaceOp: { op: 'replace', start: 0, end: 1 } })
+    store.append({ type: 'turn/end', data: { turn: 1, reason: 'interrupted' } })
+    expect(deriveResumePoint(store.events())).toEqual({ turn: 1, reason: 'interrupted', completed: 1, uncertain: ['write', 'shell', 'pending'] })
+  })
+})
 
 function makeStore() {
   return new InMemorySessionStore(asSessionId('TEST-SESSION-001'))

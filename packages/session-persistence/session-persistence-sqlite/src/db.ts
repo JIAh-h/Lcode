@@ -3,7 +3,7 @@ import { dirname } from 'node:path'
 import type BetterSqlite3 from 'better-sqlite3'
 import { indexDbPath } from '@lcode/util'
 import { SQLITE_PRAGMAS } from './ddl.ts'
-import { applyMigrations } from './migrations.ts'
+import { applyMigrations, readSchemaVersion } from './migrations.ts'
 import { openDatabase } from './native.ts'
 
 /**
@@ -52,8 +52,25 @@ export function openIndexDb(opts: OpenIndexDbOptions): BetterSqlite3.Database {
 
   if (opts.readonly !== true) mkdirSync(dirname(file), { recursive: true })
   const db = openDatabase(file, opts.readonly === true ? { readonly: true, fileMustExist: true } : {})
-  applyPragmas(db, opts.readonly === true ? { readonly: true } : {})
-  if (opts.readonly !== true) applyMigrations(db)
+  try {
+    applyPragmas(db, opts.readonly === true ? { readonly: true } : {})
+    if (opts.readonly !== true) {
+      const previous = readSchemaVersion(db)
+      applyMigrations(db)
+      if (previous > 0 && previous < 4) {
+        // 仅迁移旧库时收回被替换的表占用的空页。并发读写或空间不足时仍可使用已提交的索引。
+        try {
+          db.exec('VACUUM')
+          db.pragma('wal_checkpoint(PASSIVE)')
+        } catch (error) {
+          console.warn('[index] 结构迁移已完成，暂未回收空页', error)
+        }
+      }
+    }
+  } catch (error) {
+    db.close()
+    throw error
+  }
   connections.set(file, db)
   return db
 }

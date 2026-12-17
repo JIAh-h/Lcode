@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type BetterSqlite3 from 'better-sqlite3'
 import { ERROR_CODES, LcodeErrorImpl, nowEpochMs } from '@lcode/util'
 import { DDL_STATEMENTS, SCHEMA_NAME, SCHEMA_VERSION } from './ddl.ts'
+import { COMPACT_INDEX_SQL } from './compact-index.ts'
 
 /**
  * 索引结构迁移（文档 22 §8；实施计划 T1.3）。
@@ -51,6 +52,7 @@ export const MIGRATIONS: readonly Migration[] = [
      */
     sql: ['ALTER TABLE steps ADD COLUMN cache_read_tokens INTEGER'],
   },
+  { version: 4, name: '0004-compact-stream-and-search', sql: COMPACT_INDEX_SQL },
 ]
 
 /** 迁移脚本内容的 sha256（`schema_migrations.checksum`） */
@@ -131,15 +133,16 @@ export function applyMigrations(
     }
   }
 
-  const pending = migrations.filter((m) => m.version > current).sort((a, b) => a.version - b.version)
+  const pending = migrations.filter((m) => m.version > current && m.version <= target).sort((a, b) => a.version - b.version)
   for (const migration of pending) {
     const step = db.transaction((): void => {
       // ① INSERT OR IGNORE 幂等防护 ② 执行 SQL ③ 同一事务提交（22 §8.3）
-      db.prepare(
+      const applied = db.prepare(
         'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at, checksum) VALUES (?, ?, ?, ?)',
       ).run(migration.version, migration.name, nowEpochMs(), checksumOf(migration.sql))
+      if (applied.changes === 0) return
       for (const statement of migration.sql) db.exec(statement)
     })
-    step()
+    step.immediate()
   }
 }

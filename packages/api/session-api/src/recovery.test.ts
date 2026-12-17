@@ -322,7 +322,10 @@ describe('T6.1 恢复：补记让模型可见历史仍然合法', () => {
     const calls = loaded.filter((e) => e.type === 'tool/call').map((e) => e.data.callId)
     const results = loaded.filter((e) => e.type === 'tool/result').map((e) => e.data.message.toolCallId)
     expect(calls).toEqual(['c1'])
-    expect(results).toEqual(['c1'])
+    // 两个 tool_use 都须有配对结果。只声明了 c2，不伪造实际派发记录。
+    expect(results).toEqual(['c1', 'c2'])
+    expect(loaded.find(e => e.type === 'tool/result' && e.data.message.toolCallId === 'c2'))
+      .toMatchObject({ data: { meta: { repaired: true, skipped: true }, message: { isError: true } } })
 
     // 派生历史能跑通（补记没有制造非法结构）
     expect(deriveFromDisk(await logPathOf(session_id)).length).toBeGreaterThan(0)

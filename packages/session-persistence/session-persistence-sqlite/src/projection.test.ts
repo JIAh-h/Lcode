@@ -128,7 +128,8 @@ function dumpIndex(db: BetterSqlite3.Database, sessionId: string): Record<string
   ]
   const out: Record<string, unknown[]> = {}
   for (const table of tables) {
-    out[table] = db.prepare(`SELECT * FROM ${table} WHERE session_id = ? ORDER BY rowid`).all(sessionId)
+    const order = table === 'session_log_index' ? 'seq' : 'rowid'
+    out[table] = db.prepare(`SELECT * FROM ${table} WHERE session_id = ? ORDER BY ${order}`).all(sessionId)
   }
   // 索引写入时间戳天然不确定（实时用 Date.now()、重建用注入的 now），不参与"逐行一致"比较
   out['session_log_index'] = (out['session_log_index'] as Record<string, unknown>[]).map((row) => {

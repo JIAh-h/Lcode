@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline/promises'
 import { createAgentRuntime, createDesktopModelFeature } from '@lcode/lcode-desktop'
 import { createApprovalService } from '@lcode/approval'
 import type { ApprovalChannel, ApprovalRequest } from '@lcode/approval'
-import type { SessionEvent } from '@lcode/session'
+import type { SessionEvent, TurnEndReason } from '@lcode/session'
 import { resolveLcodeHome } from '@lcode/util'
 
 interface ParsedRun {
@@ -64,7 +64,8 @@ export async function runTaskCommand(argv: readonly string[]): Promise<number> {
       }
       process.once('SIGINT', onSigint)
       try {
-        await runtime.agents.followup({
+        const resumed = parsed.prompt === '' && (await runtime.agents.resumeTurn({ agent_id: activeAgentId })).resumed
+        if (!resumed) await runtime.agents.followup({
           agent_id: activeAgentId,
           content: [{ type: 'text', text: parsed.prompt === '' ? '继续完成尚未完成的任务。' : parsed.prompt }],
         })
@@ -115,17 +116,22 @@ export function parseRunArgs(argv: readonly string[]): ParsedRun {
 }
 
 function waitForTurn(runtime: Awaited<ReturnType<typeof createAgentRuntime>>, sessionId: string): {
-  readonly done: Promise<'completed' | 'cancelled' | 'interrupted' | 'error'>
+  readonly done: Promise<TurnEndReason>
   readonly stop: () => void
 } {
   let turn: number | undefined
-  let resolveDone: ((reason: 'completed' | 'cancelled' | 'interrupted' | 'error') => void) | undefined
-  const done = new Promise<'completed' | 'cancelled' | 'interrupted' | 'error'>((resolve) => {
+  let resolveDone: ((reason: TurnEndReason) => void) | undefined
+  const done = new Promise<TurnEndReason>((resolve) => {
     resolveDone = resolve
   })
   const stop = runtime.watchSession(sessionId, (event: SessionEvent) => {
     if (event.type === 'turn/start') {
       turn = event.data.turn
+      return
+    }
+    if (event.type === 'request/retry') {
+      const { code, attempt, maxAttempts, delayMs } = event.data
+      process.stderr.write(`\n[${code}] 等待 ${Math.ceil(delayMs / 1000)} 秒后尝试模型请求（${attempt}/${maxAttempts}）\n`)
       return
     }
     if (event.type === 'assistant/chunk') {
