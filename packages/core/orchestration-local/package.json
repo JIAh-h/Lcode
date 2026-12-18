@@ -1,6 +1,6 @@
 {
   "name": "@lcode/orchestration-local",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Lcode 本机跨会话编排实现（Router 派发 / Worker 独立会话，26）",
   "type": "module",
   "private": true,
@@ -9,6 +9,7 @@
     "@lcode/agent-loop": "workspace:*",
     "@lcode/context": "workspace:*",
     "@lcode/orchestration": "workspace:*",
+    "@lcode/session": "workspace:*",
     "@lcode/session-api": "workspace:*",
     "@lcode/util": "workspace:*"
   },

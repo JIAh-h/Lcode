@@ -1,6 +1,6 @@
 {
   "name": "@lcode/jobs-local",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "后台作业本地实现（输出有界缓冲）",
   "type": "module",
   "private": true,

@@ -1,4 +1,7 @@
 export type {
+  TaskSpec,
+  TaskReview,
+  TaskProgress,
   WorkerAcceptance,
   WorkerCheck,
   TurnEndReason,
@@ -41,6 +44,7 @@ export type { TurnMarker, RequestProjectionOptions } from './projection.ts'
 export { deriveTurnMarkers, deriveRequestItems, isUserPrompt } from './projection.ts'
 export { mapRequestImages, missingRequestImage, requestImageKey } from './request-images.ts'
 export { deriveResumePoint, resumableEnd } from './resume.ts'
+export { deriveChatTodos, deriveTaskProgress } from './task-progress.ts'
 
 export type { SessionService, SessionHandle } from './session.ts'
 export { InMemorySessionStore } from './session.ts'

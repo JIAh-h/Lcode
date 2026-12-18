@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { createApprovalService } from '@lcode/approval'
 import type { AgentRuntime } from '@lcode/lcode-desktop'
 import { createAgentRuntime, createDesktopModelFeature } from '@lcode/lcode-desktop'
-import type { SessionEvent } from '@lcode/session'
+import { deriveTaskProgress, type SessionEvent, type TaskProgress } from '@lcode/session'
 import { resolveLcodeHome } from '@lcode/util'
 
 /**
@@ -44,6 +44,8 @@ interface TestRun {
 }
 
 interface EvalResult {
+  readonly taskProgress?: Pick<TaskProgress, 'status' | 'repairs'>
+  readonly falseCompletion?: boolean
   readonly id: string
   readonly title: string
   readonly passed: boolean
@@ -127,6 +129,7 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
       let toolCalls = 0
       let inputTokens = 0
       let outputTokens = 0
+      let taskProgress: EvalResult['taskProgress']
       if (options.dryRun) {
         const solution = join(task.dir, 'solution')
         if (!existsSync(solution)) {
@@ -142,6 +145,7 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
           toolCalls = stats.toolCalls
           inputTokens = stats.inputTokens
           outputTokens = stats.outputTokens
+          taskProgress = stats.taskProgress
           if (stats.error !== undefined) error = stats.error
         } catch (err) {
           reason = 'error'
@@ -153,8 +157,9 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
       if (existsSync(hidden)) cpSync(hidden, workspace, { recursive: true })
       const test = await runTest(task.config.test, workspace)
       const passed = test.code === 0 && !test.timedOut && error === undefined &&
-        (options.dryRun || (reason !== 'error' && reason !== 'timeout'))
+        (options.dryRun || reason === 'completed')
       const result: EvalResult = {
+        ...(taskProgress ? { taskProgress, falseCompletion: taskProgress.status === 'passed' && !passed } : {}),
         id: task.config.id,
         title: task.config.title,
         passed,
@@ -201,7 +206,7 @@ async function runAgent(
   task: EvalTask,
   workspace: string,
   options: EvalOptions,
-): Promise<{ reason: string; error?: string; toolCalls: number; inputTokens: number; outputTokens: number }> {
+): Promise<{ reason: string; error?: string; toolCalls: number; inputTokens: number; outputTokens: number; taskProgress?: EvalResult['taskProgress'] }> {
   runtime.ctx.get('workspaceTrust').setTrusted(workspace, true)
   const created = await runtime.sessions.create({
     cwd: workspace,
@@ -247,7 +252,11 @@ async function runAgent(
       await runtime.agents.cancel({ agent_id, cause: 'user' })
       return { reason, toolCalls, inputTokens, outputTokens, error: `模型运行超过 ${Math.round(timeoutMs / 1000)}s` }
     }
-    return { reason, toolCalls, inputTokens, outputTokens }
+    const progress = deriveTaskProgress(runtime.sessions.sessionServiceFor(created.session_id).events())
+    return {
+      reason, toolCalls, inputTokens, outputTokens,
+      ...(progress ? { taskProgress: { status: progress.status, repairs: progress.repairs } } : {}),
+    }
   } catch (err) {
     return {
       reason: 'error',
@@ -304,6 +313,9 @@ function printResult(result: EvalResult, verbose: boolean): void {
     ? ` · tokens ${result.inputTokens}+${result.outputTokens}`
     : ''
   console.log(`  ${status} ${seconds}s · tools ${result.toolCalls}${tokens} · turn ${result.reason}`)
+  if (result.taskProgress) {
+    console.log(`  任务验收 ${result.taskProgress.status} · 补做 ${result.taskProgress.repairs} 次${result.falseCompletion ? ' · 验收通过但隐藏测试失败' : ''}`)
+  }
   if (result.error !== undefined) console.log(`  error: ${result.error}`)
   if (!result.passed || verbose) {
     if (result.test.stdout !== '') console.log(`  stdout: ${result.test.stdout.replace(/\n/g, '\n          ')}`)

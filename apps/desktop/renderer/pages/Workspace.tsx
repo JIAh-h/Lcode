@@ -1,7 +1,8 @@
+import { Glyph } from '../components/WorkspaceArt.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import type { PlanArtifact, SessionEvent, TodoItem } from '@lcode/session'
-import { resumableEnd } from '@lcode/session'
+import type { PlanArtifact, SessionEvent } from '@lcode/session'
+import { deriveChatTodos, deriveTaskProgress, resumableEnd } from '@lcode/session'
 import { ComposerBar, type ComposerSendInput } from '../components/ComposerBar.tsx'
 import { ContextBar } from '../components/ContextBar.tsx'
 import { CompactionDialog } from '../components/CompactionDialog.tsx'
@@ -13,6 +14,8 @@ import { FileTree, type FileMarker } from '../components/FileTree.tsx'
 import { SessionActionsMenu } from '../components/SessionActionsMenu.tsx'
 import { PanelSplitter, useResizablePanel } from '../components/PanelSplitter.tsx'
 import { TaskPanel } from '../components/TaskPanel.tsx'
+import { TaskDraftOptions, taskDraftGoal, taskDraftKind } from '../components/TaskDraftOptions.tsx'
+import { TaskProgressCard, taskCanContinue } from '../components/TaskProgressCard.tsx'
 import { toast } from '../components/toast.ts'
 import { t } from '../i18n/index.ts'
 import { agentBridge, notifySessionChanged, planBridge, sessionBridge, workspaceInfoBridge, workspaceTrustBridge, type GitDiffResult, type GitStatusFile, type QueuedMessage, type SessionContextUsage, type SessionMeta, type WorkspaceGitInfo, type WorkspaceGitStatus } from '../store/sessionBridge.ts'
@@ -310,6 +313,7 @@ export function WorkspacePage() {
   })
   const [tab, setTab] = useState<Tab>('changes')
   const [text, setText] = useState('')
+  const composerInput = useRef<HTMLTextAreaElement>(null)
   const [events, setEvents] = useState<readonly SessionEvent[]>([])
   const [meta, setMeta] = useState<SessionMeta | null>(null)
   /**
@@ -432,17 +436,19 @@ export function WorkspacePage() {
   }, [sessionId, reloadEpoch])
 
   /** 最近一次 todo_write 的整表快照（last-write-wins）：输入框上方的任务清单条 */
-  const todos = useMemo(() => {
-    let latest: readonly TodoItem[] = []
-    for (const event of events) if (event.type === 'todo/write') latest = event.data.todos
-    return latest
-  }, [events])
+  const todos = useMemo(() => deriveChatTodos(events), [events])
   const planActive = useMemo(() => planActiveFrom(events), [events])
   const planReady = useMemo(() => planReadyFrom(events), [events])
   const pendingPlan = useMemo(() => pendingPlanFrom(events), [events])
   const workspaceTrust = useMemo(() => workspaceTrustFrom(events), [events])
   const composerAction = useMemo(() => primaryActionFrom(events), [events])
   const agentRunning = composerAction === 'pause'
+  const taskEnabled = sessionId !== undefined && meta?.session_id === sessionId &&
+    meta.deleted_at === null && (meta.role === undefined || meta.role === 'normal')
+  const task = useMemo(() => taskEnabled ? deriveTaskProgress(events) : undefined, [events, taskEnabled])
+  const draftKind = taskEnabled ? taskDraftKind(text) : undefined
+  const startBlocked = draftKind === 'start' && taskDraftGoal(text) === ''
+  const continueBlocked = draftKind === 'continue' && !taskCanContinue(task)
 
   /*
    * 计划提交后自动弹确认框。
@@ -664,6 +670,19 @@ export function WorkspacePage() {
     }
   }
 
+  const focusTaskDraft = (prefix: '/task ' | '/continue-task '): void => {
+    if (text.trim() !== '' && draftKind !== taskDraftKind(prefix)) return
+    if (text.trim() === '') setText(prefix)
+    const input = composerInput.current
+    if (input === null) return
+    input.focus()
+    requestAnimationFrame(() => {
+      if (composerInput.current === input && document.activeElement === input) {
+        input.setSelectionRange(input.value.length, input.value.length)
+      }
+    })
+  }
+
   const planAction = (): void => {
     if (sessionId === undefined) return
     const api = planBridge()
@@ -777,7 +796,7 @@ export function WorkspacePage() {
     <div className="workspace">
       <div className="wstitlebar">
         <span className="wscumb">
-          {workspaceLabel} / {meta?.title || t('未命名会话')}
+          <span>{workspaceLabel}</span><span className="crumb-sep">/</span><strong>{meta?.title || t('未命名会话')}</strong>
         </span>
         <span className="wstitleactions">
           <SessionActionsMenu
@@ -792,7 +811,7 @@ export function WorkspacePage() {
         </span>
         <span className="wsp" />
         <button className="ticon" title={t('回放时间轴')} onClick={() => navigate(`/sessions/${sessionId}/replay`)}>
-          ⏱
+          <Glyph name="history" />
         </button>
         <button
           className={'ptoggle' + (panelOpen ? ' on' : '')}
@@ -822,7 +841,17 @@ export function WorkspacePage() {
           {/* 会话区与输入框之间的常驻状态条：编排在途 + 本轮芯片 + 回到底部 */}
           <div className="turnstrip">
             <OrchestrationBar sessionId={sessionId} />
-            <TurnStatusBar todos={todos} />
+            {task === undefined ? <TurnStatusBar todos={todos} /> : (
+              <TaskProgressCard
+                key={sessionId}
+                task={task}
+                continueDisabled={agentRunning || (composerAction !== 'resume' && text.trim() !== '' && draftKind !== 'continue')}
+                onContinue={() => {
+                  if (composerAction === 'resume') runPrimaryAction()
+                  else focusTaskDraft('/continue-task ')
+                }}
+              />
+            )}
             {jumpVisible ? (
               <button
                 type="button"
@@ -849,9 +878,18 @@ export function WorkspacePage() {
                 value={text}
                 onChange={setText}
                 onSend={send}
-                primaryAction={composerAction}
+                inputRef={composerInput}
+                sendBlocked={startBlocked || continueBlocked}
+                primaryAction={draftKind !== undefined && !agentRunning ? 'send' : composerAction}
                 onPrimaryAction={runPrimaryAction}
-                sendTitle="发送"
+                sendTitle={draftKind === 'start' ? '发送任务' : draftKind === 'continue' ? '继续任务' : '发送'}
+                leading={draftKind === 'start'
+                  ? <TaskDraftOptions key={sessionId} value={text} onChange={setText} />
+                  : draftKind === 'continue' && (
+                    <p className="taskdraft taskdraft-continue" role="status">
+                      {t(continueBlocked ? '没有可继续的未完成任务。' : '可在 /continue-task 后填写补充说明，再发送。')}
+                    </p>
+                  )}
                 placeholder={t(planActive ? '只读探索中：描述你希望先了解什么…' : '继续交代任务，或补充新的要求…（运行中也可以输入，会在下一步生效）')}
                 planActive={planActive}
                 planReady={planReady}

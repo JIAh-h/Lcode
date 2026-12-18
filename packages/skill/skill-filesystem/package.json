@@ -1,6 +1,6 @@
 {
   "name": "@lcode/skill-filesystem",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "技能两段式加载实现",
   "type": "module",
   "private": true,

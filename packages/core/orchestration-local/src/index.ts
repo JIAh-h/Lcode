@@ -2,6 +2,8 @@ import type { Context } from '@lcode/context'
 import type { AgentLoopRuntime } from '@lcode/agent-loop'
 import type { RuntimeSessionsService } from '@lcode/session-api'
 import { captureBaseline, checksFor, verifyChecks } from './acceptance.ts'
+import { collectArtifacts } from './evidence.ts'
+export { createTaskPolicy, taskPrompt } from './task.ts'
 import { asAgentId, asSessionId } from '@lcode/util'
 import {
   DEFAULT_MAX_CONCURRENT_WORKERS,
@@ -482,7 +484,7 @@ export function registerLocalOrchestration(
     else if (end.data.reason !== 'completed') {
       outcome = end.data.reason === 'error' ? 'failed' : 'cancelled'
     }
-    const { artifacts, evidence } = collectArtifacts(events)
+    const { artifacts, evidence } = collectArtifacts(events.slice(Math.max(0, events.findLastIndex(e => e.type === 'turn/start'))))
     let acceptance = outcome !== 'completed' || !session
       ? { status: 'unverified' as const, reasons: ['执行未完成或会话不可用'] }
       : await verifyChecks(record.workspace, record.checks, record.baseline, evidence)
@@ -984,80 +986,4 @@ function lastAssistantText(session: { deriveMessages(): readonly unknown[] }): s
     )
     .map((block) => block.text)
     .join('\n')
-}
-
-type WorkerEvents = ReturnType<ReturnType<RuntimeSessionsService['sessionServiceFor']>['events']>
-
-/** 仅从本次执行的原始工具结果取证。调用参数、展示替换和上一次注入的退出码均不能证明成功。 */
-function collectArtifacts(events: WorkerEvents) {
-  const calls = new Map<string, { name: string; args: Record<string, unknown> }>()
-  const changed = new Set<string>()
-  const accessed = new Set<string>()
-  const commands = new Map<string, 'passed' | 'failed' | 'unverified'>()
-  let scopeUncertain = false
-  let toolCalls = 0
-  let failedToolCalls = 0
-  let input: number | undefined
-  let output: number | undefined
-  for (const event of events.slice(Math.max(0, events.findLastIndex(e => e.type === 'turn/start')))) {
-    if (event.type === 'tool/call') {
-      toolCalls++
-      const { name, callId } = event.data
-      const args = parseRecord(event.data.arguments)
-      calls.set(callId, { name, args })
-      if (!['read', 'glob', 'grep', 'write', 'edit', 'delete'].includes(name)) scopeUncertain = true
-      if (name === 'shell' && typeof args.command === 'string') commands.set(args.command, 'unverified')
-    }
-    if (event.type === 'tool/result' && (!event.surfaceOp || event.surfaceOp === 'append')) {
-      const { message, error } = event.data
-      const call = calls.get(message.toolCallId)
-      if (!call) continue
-      calls.delete(message.toolCallId)
-      const { name, args } = call
-      const failed = error !== undefined || message.isError
-      if (failed) failedToolCalls++
-      if (name === 'shell' && typeof args.command === 'string') {
-        const result = parseRecord(message.content)
-        if (failed) commands.set(args.command, 'failed')
-        else if (result.kind === 'foreground' && typeof result.exitCode === 'number' && !args.workdir) {
-          const ok = result.exitCode === 0 && !result.signal && !result.timedOut && !result.aborted
-          commands.set(args.command, ok ? 'passed' : 'failed')
-          if (!ok) failedToolCalls++
-        }
-      }
-      if (failed) {
-        if (name === 'write' || name === 'edit' || name === 'delete') scopeUncertain = true
-        continue
-      }
-      if (typeof args.path !== 'string') continue
-      if (name === 'write' || name === 'edit' || name === 'delete') changed.add(args.path)
-      if (name === 'write' || name === 'edit' || name === 'read') accessed.add(args.path)
-    }
-    if (event.type === 'assistant/message') {
-      const usage = event.data.usage
-      if (typeof usage?.input === 'number') input = (input ?? 0) + usage.input
-      if (typeof usage?.output === 'number') output = (output ?? 0) + usage.output
-    }
-  }
-
-  const artifacts = {
-    changedPaths: [...changed],
-    toolCalls,
-    failedToolCalls,
-    ...(input === undefined && output === undefined
-      ? {}
-      : { usage: { ...(input === undefined ? {} : { input }), ...(output === undefined ? {} : { output }) } }),
-    events: events.length,
-  }
-  return { artifacts, evidence: { changedPaths: artifacts.changedPaths, accessed, commands, scopeUncertain: scopeUncertain || calls.size > 0 } }
-}
-
-function parseRecord(raw: unknown): Record<string, unknown> {
-  if (typeof raw !== 'string') return {}
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    return typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : {}
-  } catch {
-    return {}
-  }
 }

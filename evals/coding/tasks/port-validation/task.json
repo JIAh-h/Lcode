@@ -1,0 +1,7 @@
+{
+  "id": "port-validation",
+  "title": "修复端口配置并独立验收",
+  "prompt": "/task 修复 port.mjs 中的端口解析。只接受由 ASCII 数字组成、范围 1 到 65535 的字符串，非法输入返回调用方的 fallback（默认 3000）。\n/require 只修改 port.mjs，保持函数签名，不增加依赖。\n/changed port.mjs\n/test node --test port.test.mjs\n/repair",
+  "test": { "command": "node", "args": ["verify.mjs"], "timeoutMs": 30000 },
+  "agentTimeoutMs": 180000
+}

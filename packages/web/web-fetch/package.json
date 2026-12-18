@@ -1,6 +1,6 @@
 {
   "name": "@lcode/web-fetch",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "网页抓取实现（内容包裹转义，12 §8）",
   "type": "module",
   "private": true,

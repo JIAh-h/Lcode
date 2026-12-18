@@ -66,7 +66,7 @@ function sessionIdOf(scope: unknown): string | undefined {
   return typeof id === 'string' && id !== '' ? id : undefined
 }
 
-export function createTodoWriteTool(deps: TodoWriteToolDeps): ToolDefinition<{ todos: unknown }, { todos: readonly TodoItem[] }> {
+export function createTodoWriteTool(deps: TodoWriteToolDeps): ToolDefinition<{ todos: unknown; tests?: unknown }, { todos: readonly TodoItem[] }> {
   return {
     name: 'todo_write',
     description:
@@ -76,6 +76,7 @@ export function createTodoWriteTool(deps: TodoWriteToolDeps): ToolDefinition<{ t
     inputSchema: {
       type: 'object',
       properties: {
+        tests: { type: 'array', items: { type: 'string' }, maxItems: 12, description: '开发任务可提前声明计划运行的项目测试命令。仅记录验收要求，不执行，不授权。' },
         todos: { type: 'array', description: '完整清单（整表替换）：每项 { text, status }' },
       },
       required: ['todos'],
@@ -85,7 +86,12 @@ export function createTodoWriteTool(deps: TodoWriteToolDeps): ToolDefinition<{ t
       const sessionId = sessionIdOf(opts.scope)
       if (sessionId === undefined) throw new Error('todo_write 需要会话上下文')
       const todos = normalizeTodoItems(call.parsed.todos)
-      deps.getSession(sessionId).append({ type: 'todo/write', data: { todos } })
+      const tests = call.parsed.tests
+      if (tests !== undefined && (!Array.isArray(tests) || tests.length > 12 ||
+        tests.some(t => typeof t !== 'string' || !t.trim() || t.length > 1024 || /[\r\n]/.test(t)))) {
+        throw new Error('测试清单最多 12 条，每条为非空单行命令')
+      }
+      deps.getSession(sessionId).append({ type: 'todo/write', data: { todos, ...(tests ? { tests } : {}) } })
       return { todos }
     },
     presentationMeta: (_args, value) => {

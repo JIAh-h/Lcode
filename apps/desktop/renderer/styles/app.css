@@ -501,6 +501,33 @@ body.resizing { cursor: col-resize; user-select: none; }
 .turnchip-row.turnchip-done .turnchip-text { color: var(--text-muted); text-decoration: line-through; }
 .turnchip-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turnchip-nums { flex: none; font-family: var(--font-mono); font-size: 10.5px; }
+.task-progress-summary { cursor: pointer; }
+.task-progress-summary:hover { border-color: var(--border-strong); color: var(--text-primary); }
+.task-progress { position: relative; min-width: 0; max-width: min(420px, 64%); }
+.task-progress-summary { box-sizing: border-box; width: 100%; height: 26px; list-style: none; }
+.task-progress-summary::-webkit-details-marker { display: none; }
+.task-progress-summary::after { content: '▴'; color: var(--text-muted); flex: none; }
+.task-progress[open] .task-progress-summary::after { content: '▾'; }
+.task-progress-state { flex: none; font-size: 11px; font-weight: 600; }
+.task-progress-running { color: var(--state-running); }
+.task-progress-passed { color: var(--state-success); }
+.task-progress-blocked, .task-progress-unverified, .task-progress-interrupted { color: var(--state-waiting); }
+.task-progress-failed { color: var(--state-error); }
+.task-progress-panel { position: absolute; z-index: 42; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%); width: clamp(188px, 42vw, 360px); max-height: min(46vh, 350px); overflow: auto; padding: 10px 12px; color: var(--text-secondary); background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--r3); box-shadow: var(--sh-2); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.task-progress-panel strong, .task-progress-panel h4 { color: var(--text-primary); }
+.task-progress-panel h4 { margin: 8px 0 2px; font-size: 11.5px; }
+.task-progress-panel ul { margin: 0; padding-left: 18px; }
+.task-progress-panel ul.task-progress-todos { padding: 0; list-style: none; }
+.task-progress-panel p { margin: 4px 0; }
+.task-progress-continue { margin-top: 8px; }
+.taskdraft { margin: 2px 0 8px; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: var(--r2); color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.taskdraft-label { color: var(--text-primary); font-weight: 600; }
+.taskdraft p { margin: 1px 0 0; }
+.taskdraft summary { cursor: pointer; }
+.taskdraft-options { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.taskdraft-options input, .taskdraft-options select { min-width: 90px; height: 26px; box-sizing: border-box; padding: 0 6px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--r2); color: var(--text-primary); font: inherit; }
+.taskdraft-options input { flex: 1; }
+.taskdraft-repair { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 .cinput .cin { max-width: 780px; margin: 0 auto; box-shadow: var(--sh-1); }
 /* 右栏：变更 / 文件 */
 .right { width: 288px; flex: none; border-left: 1px solid var(--border-subtle); background: var(--bg-panel); display: flex; flex-direction: column; min-height: 0; }

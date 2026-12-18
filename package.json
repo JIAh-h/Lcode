@@ -1,7 +1,7 @@
 {
   "name": "lcode",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Lcode — 可插拔内核 + 全链路可重放的桌面级 AI 编程工作台",
   "license": "MIT",
   "type": "module",
@@ -26,6 +26,7 @@
     "test:coverage": "vitest run --coverage && node scripts/check-coverage.mjs",
     "test:replay": "vitest run --config vitest.replay.config.ts",
     "test:eval": "vitest run packages/bundle/lcode-desktop/src/p12-eval.test.ts",
+    "test:tasks": "vitest run packages/bundle/lcode-desktop/src/task-eval.test.ts",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "eval:coding": "pnpm --filter @lcode/cli eval:coding",
     "check:invariants": "node scripts/check-invariants.mjs",

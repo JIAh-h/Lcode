@@ -782,6 +782,9 @@ importers:
       '@lcode/orchestration':
         specifier: workspace:*
         version: link:../orchestration
+      '@lcode/session':
+        specifier: workspace:*
+        version: link:../session
       '@lcode/session-api':
         specifier: workspace:*
         version: link:../../api/session-api

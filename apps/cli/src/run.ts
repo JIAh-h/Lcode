@@ -1,14 +1,17 @@
 import { createInterface } from 'node:readline/promises'
+import { readFileSync } from 'node:fs'
 import { createAgentRuntime, createDesktopModelFeature } from '@lcode/lcode-desktop'
 import { createApprovalService } from '@lcode/approval'
 import type { ApprovalChannel, ApprovalRequest } from '@lcode/approval'
 import type { SessionEvent, TurnEndReason } from '@lcode/session'
+import { deriveTaskProgress } from '@lcode/session'
 import { resolveLcodeHome } from '@lcode/util'
 
 interface ParsedRun {
   readonly prompt: string
   readonly cwd?: string | undefined
   readonly session?: string | undefined
+  readonly taskFile?: string | undefined
   /** 显式授予本次目标工作区写入与命令权限；不接受隐式继承。 */
   readonly trustWorkspace: boolean
 }
@@ -16,8 +19,34 @@ interface ParsedRun {
 /** 无 GUI 的完整任务入口：复用桌面端同一套 runtime、工具、审批和事件协议。 */
 export async function runTaskCommand(argv: readonly string[]): Promise<number> {
   const parsed = parseRunArgs(argv)
-  if (parsed.prompt === '' && parsed.session === undefined) {
+  let prompt = parsed.prompt
+  if (parsed.taskFile !== undefined) {
+    if (prompt !== '') {
+      console.error('--task-file 不能与位置任务描述同时使用')
+      return 1
+    }
+    try {
+      prompt = readFileSync(parsed.taskFile, 'utf8').replace(/^\uFEFF/, '').trim()
+    } catch (error) {
+      console.error(`无法读取任务文件：${error instanceof Error ? error.message : String(error)}`)
+      return 1
+    }
+  }
+  const taskMode = parseExplicitTask(prompt)
+  if (parsed.prompt === '' && parsed.session === undefined && parsed.taskFile === undefined) {
     console.error('run 需要任务描述，或使用 --session <id> 继续已有会话')
+    return 1
+  }
+  if (taskMode.kind === 'invalid') {
+    console.error(taskMode.error)
+    return 1
+  }
+  if (taskMode.kind === 'continue' && parsed.session === undefined) {
+    console.error('/continue-task 需要同时指定 --session <id>')
+    return 1
+  }
+  if (parsed.taskFile !== undefined && taskMode.kind !== 'task') {
+    console.error('任务文件必须以 /task <目标> 开始')
     return 1
   }
 
@@ -39,7 +68,7 @@ export async function runTaskCommand(argv: readonly string[]): Promise<number> {
       if (sessionId === undefined) {
         const created = await runtime.sessions.create({
           cwd: parsed.cwd ?? process.cwd(),
-          ...(parsed.prompt === '' ? {} : { title: parsed.prompt.slice(0, 80) }),
+          ...(prompt === '' ? {} : { title: prompt.split('\n')[0]?.slice(0, 80) }),
         })
         sessionId = created.session_id
         console.error(`会话：${sessionId}`)
@@ -64,13 +93,25 @@ export async function runTaskCommand(argv: readonly string[]): Promise<number> {
       }
       process.once('SIGINT', onSigint)
       try {
-        const resumed = parsed.prompt === '' && (await runtime.agents.resumeTurn({ agent_id: activeAgentId })).resumed
+        const resumed = prompt === '' && (await runtime.agents.resumeTurn({ agent_id: activeAgentId })).resumed
         if (!resumed) await runtime.agents.followup({
           agent_id: activeAgentId,
-          content: [{ type: 'text', text: parsed.prompt === '' ? '继续完成尚未完成的任务。' : parsed.prompt }],
+          content: [{ type: 'text', text: prompt === '' ? '继续完成尚未完成的任务。' : prompt }],
         })
         const reason = await finished.done
-        return reason === 'completed' ? 0 : 130
+        if (reason !== 'completed') return 130
+        const progress = deriveTaskProgress(runtime.sessions.sessionServiceFor(activeSessionId).events())
+        if (progress !== undefined || taskMode.kind === 'task' || taskMode.kind === 'continue') {
+          if (!progress || !['passed', 'failed', 'unverified', 'blocked'].includes(progress.status)) {
+            console.error('\n任务尚无最终验收结果，不能返回成功。')
+            return 2
+          }
+          process.stderr.write(`\n任务验收：${progress.status}\n`)
+          for (const reason of progress.reasons) process.stderr.write(`- ${reason}\n`)
+          for (const warning of progress.warnings) process.stderr.write(`警告：${warning}\n`)
+          return progress.status === 'passed' ? 0 : 2
+        }
+        return 0
       } finally {
         process.off('SIGINT', onSigint)
       }
@@ -94,6 +135,7 @@ export function parseRunArgs(argv: readonly string[]): ParsedRun {
   let cwd: string | undefined
   let session: string | undefined
   let trustWorkspace = false
+  let taskFile: string | undefined
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--cwd') {
@@ -106,13 +148,39 @@ export function parseRunArgs(argv: readonly string[]): ParsedRun {
       i += 1
       continue
     }
+    if (arg === '--task-file') {
+      taskFile = argv[i + 1]
+      if (taskFile === undefined || taskFile.startsWith('--')) taskFile = ''
+      i += 1
+      continue
+    }
     if (arg === '--trust-workspace') {
       trustWorkspace = true
       continue
     }
     if (arg !== undefined) prompt.push(arg)
   }
-  return { prompt: prompt.join(' ').trim(), cwd, session, trustWorkspace }
+  return { prompt: prompt.join(' ').trim(), cwd, session, ...(taskFile === undefined ? {} : { taskFile }), trustWorkspace }
+}
+
+export type ExplicitTaskInput =
+  | { readonly kind: 'task'; readonly goal: string; readonly source: string }
+  | { readonly kind: 'continue'; readonly goal: string; readonly source: string }
+  | { readonly kind: 'chat'; readonly goal: ''; readonly source: string }
+  | { readonly kind: 'invalid'; readonly error: string; readonly source: string }
+
+/** Parse the explicit task DSL without executing shell text or reading arbitrary paths. */
+export function parseExplicitTask(source: string): ExplicitTaskInput {
+  const lines = source.replace(/^\uFEFF/, '').split(/\r?\n/)
+  const first = lines[0]?.trim() ?? ''
+  if (first === '/task') {
+    return { kind: 'invalid', error: '/task 后需要填写任务目标', source }
+  }
+  if (/^\/task\s/.test(first)) return { kind: 'task', goal: first.slice(6).trim(), source }
+  if (/^\/continue-task(?:\s|$)/.test(first)) {
+    return { kind: 'continue', goal: first.slice('/continue-task'.length).trim(), source }
+  }
+  return { kind: 'chat', goal: '', source }
 }
 
 function waitForTurn(runtime: Awaited<ReturnType<typeof createAgentRuntime>>, sessionId: string): {

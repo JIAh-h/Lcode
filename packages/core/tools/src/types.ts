@@ -14,7 +14,7 @@ export interface ToolInputSchema {
     readonly description?: string
     readonly enum?: readonly string[]
     readonly maxItems?: number
-    readonly items?: ToolInputSchema
+    readonly items?: ToolInputSchema | { readonly type: 'string' }
   }>>
   readonly required?: readonly string[]
   readonly description?: string

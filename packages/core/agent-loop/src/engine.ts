@@ -64,6 +64,19 @@ export interface CapturedRequest {
 }
 
 export interface AgentLoopDeps {
+  /** 宿主可在首步前安装回合策略。只在模型不再请求工具时决定是否需要下一步。 */
+  readonly prepareTurn?: (input: {
+    readonly sessionId: string;
+    readonly role: SessionRole;
+    readonly session: SessionService;
+    readonly turn: number;
+    readonly resumedFrom: number | undefined;
+    readonly signal: AbortSignal;
+  }) => Promise<{
+    readonly beforeTool?: (call: ToolCall) => string | undefined;
+    readonly stopBeforeStep: (step: number) => boolean;
+    readonly requestNextStep: (step: number) => Promise<boolean>;
+  } | undefined>;
   readonly ctx: Context;
   /** 会话查找（装配层提供；与 InMemoryAgentStore 同一约定） */
   readonly getSession: (sessionId: string) => SessionService;
@@ -533,6 +546,9 @@ export class TurnEngine {
       // 因设置变化或临时降级混用另一家 Provider，保证 request/header 可重放。
       // `role` 一并交给路由：Router 会话可以用轻模型（docs/26 §3.2）。
       const sessionRole: SessionRole = this.deps.roleOf?.(this.inner.sessionId) ?? "normal";
+      const policy = await this.deps.prepareTurn?.({
+        sessionId: this.inner.sessionId, role: sessionRole, session, turn, resumedFrom: item.resumedFrom, signal,
+      });
       const selectionArgs: {
         agentId: string;
         sessionId: string;
@@ -569,6 +585,7 @@ export class TurnEngine {
           break;
         }
 
+        if (policy?.stopBeforeStep(step + 1)) break;
         // 协作点：构建请求前（压缩 / 上下文注入 / 守卫在此挂钩）
         await this.deps.ctx.emit("agent/pre-step", {
           agentId: this.inner.id,
@@ -674,7 +691,12 @@ export class TurnEngine {
           (b): b is Extract<ContentBlock, { type: "tool_use" }> =>
             b.type === "tool_use",
         );
-        if (toolUses.length === 0) break;
+        if (toolUses.length === 0) {
+          const again = await policy?.requestNextStep(step);
+          if (signal.aborted) reason = "cancelled";
+          else if (again) continue;
+          break;
+        }
 
         for (const [index, block] of toolUses.entries()) {
           const raw =
@@ -684,6 +706,7 @@ export class TurnEngine {
             name: block.name,
             arguments: raw,
           };
+          const denial = policy?.beforeTool?.(call);
           const card = this.deps.ctx.get("tools").card?.(call.name);
           session.append({
             type: "tool/call",
@@ -703,7 +726,11 @@ export class TurnEngine {
            * ② 知道工作区根在哪（路径边界判定的输入）。少了它，审批就只能落到"某个
            * 全局通道"上，而那个通道没法回答"这是哪个会话在问"。
            */
-          const result = await this.executeTool(call, stepSignal, {
+          const result: ToolResult = denial ? {
+            callId: call.callId, name: call.name, ok: false,
+            error: { name: "LcodeError", code: ERROR_CODES.ET_ERROR },
+            meta: { diagnostic: denial },
+          } : await this.executeTool(call, stepSignal, {
             sessionId: this.inner.sessionId,
             agentId: this.inner.id,
             turnStartedAt,

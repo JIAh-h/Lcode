@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Glyph } from '../components/WorkspaceArt.tsx'
+import { hasUpdate, UpdateContext, type UpdateState } from '../store/updateState.ts'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { version as APP_VERSION } from '../../package.json'
 import type { ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { SettingsFrame } from '../components/SettingsFrame.tsx'
 import { PluginSlot } from '../store/clientPlugins.tsx'
 import { useClientPlugins } from '../store/ClientPluginProvider.tsx'
 import { CONTEXT_WINDOW_PROBE_MAX, CONTEXT_WINDOW_STEP, FALLBACK_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW } from '@lcode/model-api'
 import { Seg, Select, Switch, SwitchRow, TextArea, TextInput } from '../components/controls.tsx'
-import { syncWindowOverlayTheme } from '../store/overlayTheme.ts'
+import { setAppearance, appearance, accents, fonts, themes } from '../store/appearance.ts'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
 import { PopMenu } from '../components/PopMenu.tsx'
 import { toast } from '../components/toast.ts'
@@ -33,22 +35,8 @@ import type { PermissionPreset } from '../store/uiPrefs.ts' // 模型条目类�
 /* Switch / SwitchRow / Seg / ChipGroup / Select / TextInput / TextArea
    已收敛到公共组件 `components/controls.tsx`，此处不再自建。 */
 
-function SaveBar() {
-  const [ok, setOk] = useState(false)
-  return (
-    <div className="savebar">
-      <button
-        className="btn primary"
-        onClick={() => {
-          setOk(true)
-          toast(t('已保存（mock）'))
-        }}
-      >
-        {t('保存')}
-      </button>
-      {ok && <span className="okmsg">✓ {t('已保存')}</span>}
-    </div>
-  )
+function PreviewNotice() {
+  return <div className="settings-preview">{t('以下选项仅供预览，尚未接入实际配置。')}</div>
 }
 
 /* ───────── 分区：常规 ───────── */
@@ -62,7 +50,7 @@ function GeneralSection() {
   return (
     <>
       <h2>{t('常规')}</h2>
-      <div className="sub">{t('基础行为。改动即时生效。')}</div>
+      <div className="sub">{t('切换后立即生效，不影响对话内容。')}</div>
       <div className="sect">
         <div className="sh2">{t('界面语言')}</div>
         <div className="srow">
@@ -73,46 +61,49 @@ function GeneralSection() {
               value={locale === 'en-US' ? 'English' : '中文（简体）'}
               onChange={(v) => setLocale(v === 'English' ? 'en-US' : 'zh-CN')}
             />
-            <span className="src">{t('切换后立即生效，不影响对话内容。')}</span>
           </div>
         </div>
       </div>
-      <div className="sect">
-        <div className="sh2">{t('启动')}</div>
-        <div className="srow">
-          <div className="sl">{t('启动时')}</div>
-          <div className="sr">
-            <div className="field">
-              <Select
-                value={startup}
-                onChange={setStartup}
-                options={['打开上次的工作区', '进入首页', '打开指定文件夹…']}
-              />
+      <PreviewNotice />
+      <fieldset className="settings-demo" disabled>
+        <div className="sect">
+          <div className="sh2">{t('启动')}</div>
+          <div className="srow">
+            <div className="sl">{t('启动时')}</div>
+            <div className="sr">
+              <div className="field">
+                <Select
+                  value={startup}
+                  onChange={setStartup}
+                  options={['打开上次的工作区', '进入首页', '打开指定文件夹…']}
+                />
+              </div>
             </div>
           </div>
+          <SwitchRow label="自动检查更新" desc="每周在后台检查新版本，仅提示，不自动安装" init />
+          <SwitchRow label="崩溃后自动恢复" desc="下次启动时恢复中断的对话并显著标注补记" init />
         </div>
-        <SwitchRow label="自动检查更新" desc="每周在后台检查新版本，仅提示，不自动安装" init />
-        <SwitchRow label="崩溃后自动恢复" desc="下次启动时恢复中断的对话并显著标注补记" init />
-      </div>
-      <div className="sect">
-        <div className="sh2">{t('隐私')}</div>
-        <SwitchRow label="匿名使用统计" desc="只上报功能使用计数，不含任何代码与对话内容" />
-      </div>
-      <SaveBar />
+        <div className="sect">
+          <div className="sh2">{t('隐私')}</div>
+          <SwitchRow label="匿名使用统计" desc="只上报功能使用计数，不含任何代码与对话内容" />
+        </div>
+      </fieldset>
     </>
   )
 }
 
 /* ───────── 分区：外观 ───────── */
 
-const ACCENTS = ['#2563EB', '#7C3AED', '#0D9488', '#D97706']
-
 function AppearanceSection() {
-  const [theme, setTheme] = useState(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
-  const [accent, setAccent] = useState('#2563EB')
-  const [cb, setCb] = useState(document.documentElement.dataset.cb === 'on')
-  const [fs, setFs] = useState('标准')
-  const [mono, setMono] = useState('JetBrains Mono')
+  const [prefs, setPrefs] = useState(appearance)
+  useEffect(() => {
+    const update = () => setPrefs(appearance())
+    window.addEventListener('lcode:appearance', update)
+    return () => window.removeEventListener('lcode:appearance', update)
+  }, [])
+  const change = (patch: Parameters<typeof setAppearance>[0]) => {
+    if (!setAppearance(patch)) toast(t('当前窗口已应用，无法保存到本地'))
+  }
   return (
     <>
       <h2>{t('外观')}</h2>
@@ -122,36 +113,26 @@ function AppearanceSection() {
         <div className="srow">
           <div className="sl">{t('外观')}</div>
           <div className="sr">
-            <Seg
-              options={['浅色', '深色', '跟随系统']}
-              value={theme === 'dark' ? '深色' : theme === 'light' ? '浅色' : '跟随系统'}
-              onChange={(v) => {
-                const next = v === '深色' ? 'dark' : v === '浅色' ? 'light' : null
-                setTheme(next === 'dark' ? 'dark' : 'light')
-                if (next !== null) {
-                  document.documentElement.dataset.theme = next
-                  syncWindowOverlayTheme(next)
-                }
-                // 「跟随系统」暂不支持自动联动（windowControlsOverlay 只在 Windows 下有 CSS 媒体查询，
-                // 深浅切换需主进程 nativeTheme 监听）；此处先保持手动。
-              }}
-            />
+            <div className="theme-options">
+              {themes.map((theme, i) => <button type="button" key={theme} aria-pressed={prefs.theme === theme}
+                onClick={() => change({ theme })}>
+                <span aria-hidden="true" className={'theme-sample sample-' + theme}><i /><i /><i /></span>
+                <span>{t(['浅色', '深色', '跟随系统'][i]!)}{prefs.theme === theme && <b aria-hidden="true">✓</b>}</span>
+              </button>)}
+            </div>
           </div>
         </div>
         <div className="srow">
           <div className="sl">{t('强调色')}</div>
           <div className="sr">
             <div className="swatches">
-              {ACCENTS.map((c) => (
+              {accents.map((c) => (
                 <button
                   key={c}
-                  className={'swatch' + (accent === c ? ' on' : '')}
+                  className={'swatch' + (prefs.accent === c ? ' on' : '')}
                   style={{ background: c }}
-                  onClick={() => {
-                    setAccent(c)
-                    document.documentElement.style.setProperty('--accent', c)
-                    toast(t('强调色已切换（演示，重启后还原）'))
-                  }}
+                  title={c} aria-label={t('强调色') + ' ' + c} aria-pressed={prefs.accent === c}
+                  onClick={() => change({ accent: c })}
                 />
               ))}
             </div>
@@ -163,12 +144,7 @@ function AppearanceSection() {
           <div className="sr">
             <div className="swrow">
               <Switch
-                on={cb}
-                onToggle={() => {
-                  const next = !cb
-                  setCb(next)
-                  document.documentElement.dataset.cb = next ? 'on' : 'off'
-                }}
+                on={prefs.cb} title={t('色盲友好 diff')} onToggle={() => change({ cb: !prefs.cb })}
               />
               <span className="swd">{t('增删行改用蓝/橙区分（对红绿色盲更友好）')}</span>
             </div>
@@ -182,11 +158,7 @@ function AppearanceSection() {
           <div className="sr">
             <Seg
               options={['小', '标准', '大']}
-              value={fs}
-              onChange={(v) => {
-                setFs(v)
-                document.documentElement.dataset.fs = v === '小' ? 'sm' : v === '大' ? 'lg' : ''
-              }}
+              value={prefs.size} onChange={size => change({ size })}
             />
           </div>
         </div>
@@ -195,9 +167,9 @@ function AppearanceSection() {
           <div className="sr">
             <div className="field">
               <Select
-                value={mono}
-                onChange={setMono}
-                options={['JetBrains Mono', 'SF Mono', 'Consolas', '系统默认']}
+                value={prefs.mono}
+                onChange={mono => change({ mono })}
+                options={fonts}
               />
             </div>
           </div>
@@ -215,6 +187,7 @@ const combo = (key: string, shift = false): string =>
 
 const KEY_ROWS: [string, string][] = [
   ['新对话', combo('N')],
+  ['筛选会话', combo('K')],
   ['打开文件夹', combo('O')],
   ['关闭会话', combo('W')],
   ['显示/隐藏侧边栏', combo('B')],
@@ -253,53 +226,33 @@ function KeysSection() {
 /* ───────── 分区：账户 ───────── */
 
 function AccountSection() {
-  const [name, setName] = useState('jiahao')
-  return (
-    <>
-      <h2>{t('账户')}</h2>
-      <div className="sub">{t('Lcode 默认使用本地账户，数据不出本机。')}</div>
-      <div className="sect">
-        <div className="sh2">{t('资料')}</div>
-        <div className="srow">
-          <div className="sl">{t('头像与名称')}</div>
-          <div className="sr">
-            <div className="fbox" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-              <div className="avatarlg">J</div>
-              <div className="field" style={{ flex: 1 }}>
-                <TextInput value={name} onChange={setName} />
-              </div>
-            </div>
-          </div>
-        </div>
-        <div className="srow">
-          <div className="sl">{t('登录方式')}</div>
-          <div className="sr">
-            <span className="src">
-              {t('本地账户 · 无需登录。')}<b>{t('接入团队版')}</b>{t('后可同步设置与会话（未接入）。')}
-            </span>
-          </div>
-        </div>
+  const [name, setName] = useState(appearance().name)
+  const [saved, setSaved] = useState(name)
+  return <>
+    <h2>{t('账户')}</h2>
+    <div className="sub">{t('仅在此设备显示，无需登录。')}</div>
+    <div className="sect">
+      <div className="sh2">{t('资料')}</div>
+      <div className="srow">
+        <div className="sl">{t('头像与名称')}</div>
+        <form className="sr profile-form" onSubmit={event => {
+          event.preventDefault()
+          const success = setAppearance({ name })
+          setName(appearance().name)
+          setSaved(appearance().name)
+          toast(success ? t('已保存') : t('当前窗口已应用，无法保存到本地'))
+        }}>
+          <Glyph name="user" size={20} />
+          <input maxLength={40} aria-label={t('头像与名称')} placeholder={t('本地用户')} value={name} onChange={e => setName(e.target.value)} />
+          <button type="submit" className="btn primary" disabled={saved === name.trim()}>{t('保存')}</button>
+        </form>
       </div>
-      <div className="sect">
-        <div className="sh2">{t('数据位置')}</div>
-        <div className="trow">
-          <span className="tp">~/lcode</span>
-          <span className="tm">{t('会话、设置与回放数据')}</span>
-          <button onClick={() => toast(t('已在文件夹中显示（模拟）'))}>{t('在文件夹中显示')}</button>
-        </div>
-        <div className="trow">
-          <span className="tp">~/lcode/sessions</span>
-          <span className="tm">{t('JSONL 会话日志')}</span>
-          <button onClick={() => toast(t('已在文件夹中显示（模拟）'))}>{t('在文件夹中显示')}</button>
-        </div>
+      <div className="srow">
+        <div className="sl">{t('数据位置')}</div>
+        <div className="sr"><code>~/.lcode</code><span className="src">{t('默认数据目录，可通过 LCODE_HOME 更改。')}</span></div>
       </div>
-      <div className="savebar">
-        <button className="btn danger" onClick={() => toast(t('已退出本地账户（模拟）——演示环境不会真的清除数据'))}>
-          {t('退出本地账户')}
-        </button>
-      </div>
-    </>
-  )
+    </div>
+  </>
 }
 
 /* ───────── 分区：模型（WorkBuddy 风格：列表 + 添加模型弹窗） ───────── */
@@ -649,6 +602,17 @@ function AddModelModal({
     }
   }, [editing])
 
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented && !modelsOpen && !saving && !document.querySelector('.pickmenu.portal')) {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [modelsOpen, onClose, saving])
+
   /* 模型下拉：点外面或 Esc 关闭 */
   useEffect(() => {
     if (!modelsOpen) return
@@ -656,7 +620,7 @@ function AddModelModal({
       if (modelFieldRef.current !== null && !modelFieldRef.current.contains(event.target as Node)) setModelsOpen(false)
     }
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setModelsOpen(false)
+      if (event.key === 'Escape') { event.preventDefault(); setModelsOpen(false) }
     }
     document.addEventListener('mousedown', close)
     document.addEventListener('keydown', onKey)
@@ -868,6 +832,7 @@ function AddModelModal({
   return (
     <div
       className="overlay"
+      role="dialog" aria-modal="true" aria-label={isEdit ? t('编辑模型') : t('添加模型')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -1274,8 +1239,9 @@ function ModelSection() {
      避免"设置改了、输入区还是旧的"这种两份副本互相覆盖（文档 D20）。
      自定义模型清单则走 IPC 读**主进程**（不再是渲染层的内存 mock）。 */
   const prefs = useUiPrefs()
-  /** 当前选中项的显示名（`Seg` 的 value 是显示名，而状态里存的是配置条目 id） */
-  const defModelLabel = prefs.models.find((m) => m.name === prefs.defaultProvider)?.src ?? ''
+  const [removing, setRemoving] = useState<CustomModelInfo>()
+  const [pendingDefault, setPendingDefault] = useState(false)
+  const [probing, setProbing] = useState<string>()
   const [modalOpen, setModalOpen] = useState(false)
   /** 正在编辑哪一条；undefined = 新增模式 */
   const [editing, setEditing] = useState<CustomModelInfo | undefined>(undefined)
@@ -1358,25 +1324,91 @@ function ModelSection() {
           {bridgeError}
         </div>
       )}
-      <div className="sect">
+      {custom.length > 0 && <div className="sect">
         <div className="sh2">{t('默认模型')}</div>
         <div className="srow">
           <div className="sl">{t('新对话使用')}</div>
           <div className="sr">
-            <Seg
-              options={custom.map((m) => m.label)}
-              value={defModelLabel}
-              onChange={(v) => {
-                // `Seg` 给的是**显示名**，而默认选择要的是配置条目 id + 服务端模型 id。
-                // 走 `chooseDefaultModel` 一次做完查表与回写（它也负责写主进程）。
-                const picked = custom.find((m) => m.label === v)
-                if (picked === undefined) return
-                void chooseDefaultModel(picked.name).catch(() => undefined)
-              }}
-            />
+            <select className="model-choice" aria-label={t('默认模型')} disabled={pendingDefault}
+              value={prefs.defaultProvider ?? ''} onChange={e => {
+                setPendingDefault(true)
+                void chooseDefaultModel(e.target.value).catch(() => toast(t('保存失败'))).finally(() => setPendingDefault(false))
+              }}>
+              <option value="" disabled>{t('选择模型')}</option>
+              {custom.map(m => <option value={m.name} key={m.name}>{m.label} · {m.name}</option>)}
+            </select>
             <span className="src">{t('会话里也可以临时切换，只影响那个对话。')}</span>
           </div>
         </div>
+      </div>}
+      <div className="sect model-library">
+        <div className="sh2">{t('自定义模型')}{' '}
+          <button
+            className="btn primary add-provider"
+            onClick={() => {
+              setEditing(undefined)
+              setModalOpen(true)
+            }}
+          >
+            ＋ {t('添加模型')}
+          </button>
+        </div>
+        <div className="mnote">
+          {t('配置一份 OpenAI / Anthropic 兼容的接口即可。配置存在本地 ')}
+          <code className="mono">~/.lcode/settings.json</code>
+          {t('，API Key 存在凭据存储里（两者都只在本机，不会上传）。')}
+        </div>
+        {custom.length === 0 ? (
+          <div className="mnote">{t('还没有自定义模型。点右上「＋ 添加模型」，填一份接口地址和 API Key 就能用。')}</div>
+        ) : (
+          <div className="modelList">
+            {custom.map((m) => (
+              <div className="mrow" key={m.name}>
+                <span className="mic" aria-hidden="true">{m.label.slice(0, 1).toUpperCase()}</span>
+                <div className="model-identity">
+                  <span className="mnm">{m.label}</span>
+                  <code title={m.model}>{m.model}</code>
+                </div>
+                <span className="msrc" title={m.base_url}>
+                  {/* 只显示主机名，完整地址放 tooltip——列表里塞长 URL 会挤掉别的列 */}
+                  {hostOf(m.base_url)}
+                </span>
+                <span className="mctx" title={t('上下文窗口')}>
+                  {formatWindowTokens(m.context_window_in ?? m.context_window_max ?? FALLBACK_CONTEXT_WINDOW)}
+                </span>
+                <span className="macts">
+                  <button
+                    title={t('编辑')}
+                    onClick={() => {
+                      // **两个都要设**：`editing` 决定弹窗的模式（预填 + 锁定供应商），
+                      // `modalOpen` 才真的把它渲染出来。只设前者 = 点了没反应。
+                      setEditing(m)
+                      setModalOpen(true)
+                    }}
+                  >
+                    <Glyph name="edit" />
+                  </button>
+                  <button
+                    title={t('测试连接')} disabled={probing !== undefined}
+                    onClick={async () => {
+                      const api = modelBridge()
+                      if (!api) return
+                      setProbing(m.name)
+                      try { toast(probeMessage(await api.probe({ provider: m.name }))) }
+                      catch { toast(t('探测失败')) }
+                      finally { setProbing(undefined) }
+                    }}
+                  >
+                    {probing === m.name ? '…' : <Glyph name="pulse" />}
+                  </button>
+                  <button title={t('删除')} onClick={() => setRemoving(m)}>
+                    <Glyph name="trash" />
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       {/*
        * 编排模型（docs/26 §3.2）。
@@ -1392,11 +1424,10 @@ function ModelSection() {
         <div className="srow">
           <div className="sl">{t('Router 使用')}</div>
           <div className="sr">
-            <Seg
-              options={[t('跟随默认模型'), ...custom.map((m) => m.label)]}
-              value={routerModel === null ? t('跟随默认模型') : (custom.find((m) => m.name === routerModel.provider)?.label ?? t('跟随默认模型'))}
-              onChange={(v) => {
-                const picked = custom.find((m) => m.label === v)
+            <select className="model-choice" aria-label={t('Router 使用')} disabled={routerSaving}
+              value={routerModel?.provider ?? ''}
+              onChange={e => {
+                const picked = custom.find(m => m.name === e.target.value)
                 setRouterSaving(true)
                 setRouterNote(null)
                 const orch = (globalThis as unknown as { lcode?: { orchestration?: { setRouterModel(input: unknown): Promise<unknown> } } }).lcode?.orchestration
@@ -1417,7 +1448,10 @@ function ModelSection() {
                   })
                   .finally(() => setRouterSaving(false))
               }}
-            />
+            >
+              <option value="">{t('跟随默认模型')}</option>
+              {custom.map(m => <option value={m.name} key={m.name}>{m.label} · {m.name}</option>)}
+            </select>
             <span className="src">
               {t('Router 负责判断与派发，用轻模型就够；worker 仍走默认模型。')}
               {routerSaving ? ` ${t('保存中…')}` : ''}
@@ -1456,82 +1490,16 @@ function ModelSection() {
           </div>
         </div>
       </div>
-      <div className="sect">
-        <div className="sh2">{t('自定义模型')}{' '}
-          <button
-            className="mini"
-            onClick={() => {
-              setEditing(undefined)
-              setModalOpen(true)
-            }}
-          >
-            ＋ {t('添加模型')}
-          </button>
-        </div>
-        <div className="mnote">
-          {t('配置一份 OpenAI / Anthropic 兼容的接口即可。配置存在本地 ')}
-          <code className="mono">~/.lcode/settings.json</code>
-          {t('，API Key 存在凭据存储里（两者都只在本机，不会上传）。')}
-        </div>
-        {custom.length === 0 ? (
-          <div className="mnote">{t('还没有自定义模型。点右上「＋ 添加模型」，填一份接口地址和 API Key 就能用。')}</div>
-        ) : (
-          <div className="modelList">
-            {custom.map((m) => (
-              <div className="mrow" key={m.name}>
-                <span className="mic">◆</span>
-                <span className="mnm">{m.label}</span>
-                <span className="msrc" title={m.base_url}>
-                  {/* 只显示主机名，完整地址放 tooltip——列表里塞长 URL 会挤掉别的列 */}
-                  {hostOf(m.base_url)}
-                </span>
-                <span className="mctx" title={t('上下文窗口')}>
-                  {formatWindowTokens(m.context_window_in ?? m.context_window_max ?? FALLBACK_CONTEXT_WINDOW)}
-                </span>
-                <span className="macts">
-                  <button
-                    title={t('编辑')}
-                    onClick={() => {
-                      // **两个都要设**：`editing` 决定弹窗的模式（预填 + 锁定供应商），
-                      // `modalOpen` 才真的把它渲染出来。只设前者 = 点了没反应。
-                      setEditing(m)
-                      setModalOpen(true)
-                    }}
-                  >
-                    ✎
-                  </button>
-                  <button
-                    title={t('测试连接')}
-                    onClick={() => {
-                      void modelBridge()
-                        ?.probe({ provider: m.name })
-                        .then((r) => toast(probeMessage(r)))
-                        .catch(() => toast(t('探测失败')))
-                    }}
-                  >
-                    ⚡
-                  </button>
-                  <button
-                    title={t('删除')}
-                    onClick={() => {
-                      void modelBridge()
-                        ?.remove(m.name)
-                        .then(async () => {
-                          await refresh()
-                          toast(t('已删除「{name}」', { name: m.label }))
-                        })
-                        .catch((err: unknown) => toast(err instanceof Error ? err.message : t('删除失败')))
-                    }}
-                  >
-                    🗑
-                  </button>
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="mnote" style={{ marginTop: 20 }}>
+      {removing && <ConfirmDialog title={t('删除模型配置')} message={t('确定删除「{name}」的连接配置？', { name: removing.label })}
+        danger confirmLabel={t('删除')} onCancel={() => setRemoving(undefined)} onConfirm={() => {
+          setRemoving(undefined)
+          void modelBridge()?.remove(removing.name).then(async ({ removed }) => {
+            if (!removed) { toast(t('删除失败')); return }
+            await refresh()
+            toast(t('已删除「{name}」', { name: removing.label }))
+          }).catch(() => toast(t('删除失败')))
+        }} />}
+      <div className="mnote index-intro" style={{ marginTop: 20 }}>
         {t('代码语义索引（code_search）使用独立的 Embedding 模型；可以复用上面的模型服务商，也可以自定义接口地址、API Key 与模型名。')}
       </div>
       <CodeIndexSection />
@@ -1619,7 +1587,7 @@ function PermSection() {
         <div className="srow">
           <div className="sr" style={{ gap: 10, flexWrap: 'wrap' }}>
             {PERM_PILLS.map((p) => (
-              <button key={p.id} type="button" className={'pill' + (cur === p.id ? ' on' : '')} onClick={() => selectPreset(p.id)} disabled={saving}>
+              <button key={p.id} type="button" aria-pressed={cur === p.id} className={'pill' + (cur === p.id ? ' on' : '')} onClick={() => selectPreset(p.id)} disabled={saving}>
                 <div className="pic">{p.ic}</div>
                 <div>
                   <div className="pn">{t(p.id)}</div>
@@ -1681,20 +1649,22 @@ function PermSection() {
           </div>
         ) : null}
       </div>
-      <div className="sect">
-        <div className="sh2">{t('细则')}</div>
-        <SwitchRow label="工作区外文件每次都问" desc="没有「记住选择」；一次确认只管一次" init />
-        <SwitchRow label="危险命令额外确认" desc="rm -rf、git push --force 等始终二次确认" init />
-        <div className="srow">
-          <div className="sl">{t('始终要求确认的命令')}</div>
-          <div className="sr">
-            <div className="field">
-              <TextArea defaultValue={'rm -rf\ngit push --force\nsudo …'} rows={4} />
+      <PreviewNotice />
+      <fieldset className="settings-demo" disabled>
+        <div className="sect">
+          <div className="sh2">{t('细则')}</div>
+          <SwitchRow label="工作区外文件每次都问" desc="没有「记住选择」；一次确认只管一次" init />
+          <SwitchRow label="危险命令额外确认" desc="rm -rf、git push --force 等始终二次确认" init />
+          <div className="srow">
+            <div className="sl">{t('始终要求确认的命令')}</div>
+            <div className="sr">
+              <div className="field">
+                <TextArea defaultValue={'rm -rf\ngit push --force\nsudo …'} rows={4} />
+              </div>
             </div>
           </div>
         </div>
-      </div>
-      <SaveBar />
+      </fieldset>
     </>
   )
 }
@@ -1763,14 +1733,6 @@ function TrustSection() {
 
 /* ───────── 分区：关于与更新（docs/33） ───────── */
 
-interface UpdateState {
-  readonly status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-  readonly version?: string
-  readonly percent?: number
-  readonly error?: string
-  readonly canInstall: boolean
-}
-
 const UPDATE_STATUS_TEXT: Record<UpdateState['status'], string> = {
   idle: '尚未检查',
   checking: '正在检查更新…',
@@ -1789,31 +1751,25 @@ const UPDATE_STATUS_TEXT: Record<UpdateState['status'], string> = {
  * 只有「重启并安装」需要用户明确点，因为那会真的关掉应用。
  */
 function AboutSection() {
-  const [state, setState] = useState<UpdateState>({ status: 'idle', canInstall: false })
-  const [checking, setChecking] = useState(false)
-
-  useEffect(() => {
-    const api = window.lcode?.update
-    if (api === undefined) return
-    /* 初次挂载读一次当前状态（启动时可能已经查过） */
-    void api.state().then((s) => setState(s as UpdateState)).catch(() => undefined)
-    /* 之后订阅主进程推送（下载进度等） */
-    return api.onState((s) => setState(s as UpdateState))
-  }, [])
+  const state = useContext(UpdateContext)
+  const [pending, setPending] = useState(false)
+  const checking = pending || state.status === 'checking'
 
   const check = async (): Promise<void> => {
     const api = window.lcode?.update
     if (api === undefined) return
-    setChecking(true)
+    setPending(true)
     try {
-      setState((await api.check()) as UpdateState)
+      await api.check()
+    } catch {
+      toast(t('检查更新失败'))
     } finally {
-      setChecking(false)
+      setPending(false)
     }
   }
 
   const install = (): void => {
-    void window.lcode?.update?.install()
+    void window.lcode?.update?.install().catch(() => toast(t('安装更新失败')))
   }
 
   const percent = state.percent ?? 0
@@ -1831,14 +1787,15 @@ function AboutSection() {
         </div>
         <div className="trow">
           <span className="tp">{t('更新状态')}</span>
-          <span className="tm">
+          <span className="tm" role="status">
             {t(UPDATE_STATUS_TEXT[state.status])}
-            {state.version !== undefined && state.status !== 'not-available' ? ` · v${state.version}` : ''}
+            {state.version !== undefined && hasUpdate(state) ? ` · v${state.version}` : ''}
           </span>
         </div>
         {state.status === 'downloading' ? (
           <div className="trow">
             <span className="tp">{t('下载进度')}</span>
+            <progress aria-label={t('下载进度')} max={100} value={percent} />
             <span className="tm mono">{percent}%</span>
           </div>
         ) : null}
@@ -1849,15 +1806,18 @@ function AboutSection() {
           </div>
         ) : null}
 
-        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+        <div className="update-actions">
           <button
+            className={hasUpdate(state) ? 'btn' : 'btn primary'}
             onClick={() => void check()}
-            disabled={checking || state.status === 'downloading'}
+            disabled={checking || hasUpdate(state) || !window.lcode?.update}
           >
+            <Glyph name="refresh" size={16} />
             {checking ? t('检查中…') : t('检查更新')}
           </button>
           {state.canInstall ? (
-            <button className="primary" onClick={install}>
+            <button className="btn primary" onClick={install}>
+              <Glyph name="restart" size={16} />
               {t('重启并安装')}
             </button>
           ) : null}
@@ -3501,7 +3461,8 @@ function MemorySection() {
           </span>
         </div>
         <div className="pickhint">
-          {t('跟着你走，换项目也在：个人偏好、常用约定。保存在 ~/.lcode/memory/USER.md。')}
+          {t('个人偏好和常用约定在所有项目中生效。')}
+          <div className="memory-files"><code>~/.lcode/memory/USER.md</code></div>
         </div>
         {editing ? (
           <>
@@ -3542,10 +3503,10 @@ function MemorySection() {
              * 而且要能一眼看出有没有记错、有没有重复条目。
              */}
             {snapshot?.user === null || snapshot?.user === undefined ? (
-              <div className="srow">
+              <div className="srow memory-empty">
                 <div className="sl">{t('还没有用户记忆。')}</div>
                 <button className="btn" onClick={() => setEditing(true)}>
-                  {t('添加')}
+                  <Glyph name="plus" size={14} />{t('添加')}
                 </button>
               </div>
             ) : (
@@ -3570,10 +3531,13 @@ function MemorySection() {
       <div className="sect">
         <div className="sh2">{t('项目记忆')}</div>
         <div className="pickhint">
-          {t('跟着仓库走，团队共享：工作区里的 AGENTS.md、CLAUDE.md 或 .lcode/instructions.md，内容会随会话自动注入。')}
+          {t('项目约定可与团队共享。会话会自动加载工作区中的以下文件。')}
+          <div className="memory-files">
+            <code>AGENTS.md</code><code>CLAUDE.md</code><code>.lcode/instructions.md</code>
+          </div>
         </div>
         {snapshot === null || snapshot.project.length === 0 ? (
-          <div className="srow">
+          <div className="srow memory-empty">
             <div className="sl">{t('当前没有项目记忆文件。')}</div>
           </div>
         ) : (
@@ -3686,11 +3650,7 @@ function ExportSection() {
           </div>
         </div>
       </div>
-      <div className="savebar">
-        <button className="btn primary" onClick={() => toast(t('已导出到 ~/Downloads/lcode-export.jsonl（模拟）'))}>
-          {t('导出…')}
-        </button>
-      </div>
+      <div className="settings-preview">{t('批量导出暂未开放。请使用会话菜单导出单个会话。')}</div>
     </>
   )
 }
@@ -4022,31 +3982,6 @@ function ArchiveSection() {
 }
 
 /* ───────── 导航定义 + 页面骨架（Codex 布局） ───────── */
-const SECTIONS: { g?: string; id?: string; label?: string }[] = [
-  { g: '个人' },
-  { id: 'general', label: '常规' },
-  { id: 'appearance', label: '外观' },
-  { id: 'keys', label: '键盘快捷键' },
-  { id: 'account', label: '账户' },
-  { id: 'about', label: '关于与更新' },
-  { g: '模型' },
-  { id: 'providers', label: '模型' },
-  { id: 'agentPresets', label: 'Agent 预设' },
-  { g: '扩展' },
-  { id: 'skills', label: '技能' },
-  { id: 'plugins', label: '插件' },
-  { id: 'webSearch', label: '网页搜索' },
-  { id: 'mcp', label: 'MCP 服务' },
-  { g: '权限' },
-  { id: 'perm', label: '权限预设' },
-  { id: 'trust', label: '工作区信任' },
-  { id: 'network', label: '网络访问' },
-  { g: '记忆与历史' },
-  { id: 'memory', label: '记忆' },
-  { id: 'export', label: '导出' },
-  { id: 'archive', label: '归档与回收站' },
-]
-
 function SectionBody({ id }: { id: string }) {
   switch (id) {
     case 'general':
@@ -4089,125 +4024,5 @@ function SectionBody({ id }: { id: string }) {
 }
 
 export function SettingsPage() {
-  const navigate = useNavigate()
-  const location = useLocation()
-  const initialSec = (location.state as { sec?: string } | null)?.sec ?? 'providers'
-  const [cur, setCur] = useState(initialSec)
-  const [query, setQuery] = useState('')
-
-  /* 菜单「帮助 → 显示键盘快捷键」等入口带 sec 跳转过来时切换分区 */
-  useEffect(() => {
-    const sec = (location.state as { sec?: string } | null)?.sec
-    if (sec) setCur(sec)
-  }, [location.state])
-
-  /*
-   * 关闭设置弹窗。
-   *
-   * 用 navigate(-1) 而不是 hard reload：设置是从工作台弹出来的，关掉要回到原来的
-   * 位置（当前会话）。历史为空时（直接打开 /settings 的深链）退回首页。
-   */
-  const close = () => {
-    if (window.history.length > 1) navigate(-1)
-    else navigate('/')
-  }
-
-  /* Esc 关闭：弹窗交互的基本预期，不用非得去找关闭按钮 */
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') close()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
-  const q = query.trim().toLowerCase()
-  /* 搜索同时匹配中文原文与当前语言的译文，两种语言下都能搜到 */
-  const itemVisible = (label: string) =>
-    q === '' || label.toLowerCase().includes(q) || t(label).toLowerCase().includes(q)
-  /* 分组头只在其下（到下一个分组头为止）有可见项时显示 */
-  const navNodes: ReactNode[] = []
-  SECTIONS.forEach((s, i) => {
-    if (s.g) {
-      let hasVisibleChild = false
-      for (let j = i + 1; j < SECTIONS.length; j++) {
-        const x = SECTIONS[j]
-        if (!x || x.g) break
-        if (x.label && itemVisible(x.label)) {
-          hasVisibleChild = true
-          break
-        }
-      }
-      if (hasVisibleChild) {
-        navNodes.push(
-          <div className="g" key={'g-' + s.g}>
-            {t(s.g)}
-          </div>,
-        )
-      }
-    } else if (s.id && s.label && itemVisible(s.label)) {
-      navNodes.push(
-        <a key={s.id} className={cur === s.id ? 'on' : ''} onClick={() => setCur(s.id!)}>
-          {t(s.label)}
-        </a>,
-      )
-    }
-  })
-
-  /*
-   * **设置是浮层弹窗，不占满整个应用界面。**
-   *
-   * 之前它是全屏路由页：主侧栏被隐藏、内容栏 max-width 只有 680px，在 1920 宽的
-   * 屏幕上右侧空掉一大片。改成居中浮层后背景仍是当前工作台，语义变成"设置盖在
-   * 当前任务之上"，而不是"离开了应用"。
-   *
-   * 尺寸：1100×760 在 1080p 上四周仍露出背景；窄屏用 min() 自适应不溢出视口。
-   */
-  return (
-    <div
-      className="setmodal-mask"
-      onClick={(event) => {
-        // 只有点到遮罩本身才关闭；点弹窗内部（含冒泡上来的点击）不关
-        if (event.target === event.currentTarget) close()
-      }}
-    >
-      <div className="setmodal" role="dialog" aria-modal="true" aria-label={t('设置')}>
-        <nav className="setnav" style={{ width: readLeftWidth() }}>
-          <div className="setnav-head">
-            <span className="setnav-title">{t('设置')}</span>
-            <button className="setclose" onClick={close} title={t('关闭（Esc）')} aria-label={t('关闭')}>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              </svg>
-            </button>
-          </div>
-          <TextInput className="setsearch" placeholder={t('搜索设置…')} value={query} onChange={setQuery} />
-          {navNodes}
-        </nav>
-        <main className="setmain">
-          <div className="setcol">
-            <SectionBody id={cur} />
-          </div>
-        </main>
-      </div>
-    </div>
-  )
-}
-
-/**
- * 会话区侧栏宽度（与会话页共用 `lcode.layout.leftWidth`）。
- *
- * 拿不到时退回 250——那是 `useResizablePanel` 的默认值，两边必须用同一个数，
- * 否则切换页面时内容会横向跳一下。
- */
-const LEFT_WIDTH_FALLBACK = 250
-function readLeftWidth(): number {
-  try {
-    const raw = window.localStorage.getItem('lcode.layout.leftWidth')
-    const parsed = raw === null ? Number.NaN : Number(raw)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : LEFT_WIDTH_FALLBACK
-  } catch {
-    // 打包后 file:// 可能禁用 localStorage；用默认值即可
-    return LEFT_WIDTH_FALLBACK
-  }
+  return <SettingsFrame>{id => <SectionBody id={id} />}</SettingsFrame>
 }

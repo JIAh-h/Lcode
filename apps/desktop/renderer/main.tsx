@@ -5,6 +5,9 @@ import { App } from './App.tsx'
 import { ClientPluginProvider } from './store/ClientPluginProvider.tsx'
 import { syncLocaleFromMain } from './i18n/index.ts'
 import './styles/app.css'
+import './styles/workbench.css'
+import './styles/settings.css'
+import { initAppearance } from './store/appearance.ts'
 
 /**
  * 滚动条只在滚动过程中出现：滚动时给元素加 `.is-scrolling`，停止 700ms 后移除。
@@ -45,6 +48,7 @@ function installDropGuard(): void {
 }
 
 installDropGuard()
+initAppearance()
 
 // Hash 路由：Electron file:// 环境下也能工作（文档 19：8 屏映射）
 createRoot(document.getElementById('root')!).render(

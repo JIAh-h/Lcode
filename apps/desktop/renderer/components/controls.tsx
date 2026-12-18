@@ -197,6 +197,7 @@ export function TextArea({
   variant = 'field',
   onKeyDown,
   onPaste,
+  inputRef,
 }: {
   value?: string | undefined
   onChange?: ((v: string) => void) | undefined
@@ -206,9 +207,11 @@ export function TextArea({
   variant?: 'field' | 'bare'
   onKeyDown?: KeyboardEventHandler<HTMLTextAreaElement> | undefined
   onPaste?: ClipboardEventHandler<HTMLTextAreaElement> | undefined
+  inputRef?: Ref<HTMLTextAreaElement> | undefined
 }) {
   return (
     <textarea
+      ref={inputRef}
       className={variant === 'field' ? 'textarea' : undefined}
       value={value}
       defaultValue={defaultValue}

@@ -1,3 +1,5 @@
+import { hasUpdate, UpdateContext, useAppUpdate } from '../store/updateState.ts'
+import { FlightMark, Glyph } from './WorkspaceArt.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { version as APP_VERSION } from '../../package.json'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
@@ -10,7 +12,7 @@ import { SessionActionsMenu } from './SessionActionsMenu.tsx'
 import { PluginSlot } from '../store/clientPlugins.tsx'
 import { useClientPlugins } from '../store/ClientPluginProvider.tsx'
 import { sessionBridge } from '../store/sessionBridge.ts'
-import { syncWindowOverlayTheme } from '../store/overlayTheme.ts'
+import { appearance, setAppearance } from '../store/appearance.ts'
 import type { SessionMeta } from '../store/sessionBridge.ts'
 
 /**
@@ -72,6 +74,7 @@ const keyLabel = (key: string, shift = false): string =>
   IS_MAC ? `⌘${shift ? '⇧' : ''}${key}` : `Ctrl+${shift ? 'Shift+' : ''}${key}`
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const appUpdate = useAppUpdate()
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const clientPlugins = useClientPlugins()
@@ -80,6 +83,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [nextCursor, setNextCursor] = useState<string | undefined>(undefined)
   const [loadingMore, setLoadingMore] = useState(false)
   const [sidebar, setSidebar] = useState<SidebarState>(EMPTY_SIDEBAR)
+  const [localName, setLocalName] = useState(appearance().name)
+  useEffect(() => {
+    const update = () => setLocalName(appearance().name)
+    window.addEventListener('lcode:appearance', update)
+    return () => window.removeEventListener('lcode:appearance', update)
+  }, [])
+  const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
+  const filter = query.trim().toLowerCase()
   const [sideOpen, setSideOpen] = useState(true)
   const leftPanel = useResizablePanel({
     storageKey: 'lcode.layout.leftWidth',
@@ -246,8 +258,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const toggleTheme = act(() => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
-    document.documentElement.dataset.theme = next
-    syncWindowOverlayTheme(next)
+    setAppearance({ theme: next })
     toast(next === 'dark' ? t('已切换到深色主题') : t('已切换到浅色主题'))
   })
 
@@ -357,10 +368,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       byParent.set(parent, list)
     }
     return {
-      rootSessions: sessions.filter((session) => session.role !== 'worker'),
+      rootSessions: sessions.filter(session => session.role !== 'worker' &&
+        (!filter || [session.title, session.workspace].some(value => value?.toLowerCase().includes(filter)))),
       workersByParent: byParent,
     }
-  }, [sessions])
+  }, [sessions, filter])
   /** 没有选择工作区的会话单独归入「最近任务」，不再伪装成某个工作区 */
   const recentSessions = useMemo(() => {
     const pinnedSessions = sidebar.pinnedSessions
@@ -566,7 +578,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   shortcutRef.current = (event) => {
     if (event.defaultPrevented || event.isComposing) return
     // 有模态框时让对话框自己处理键盘，避免快捷操作穿透
-    if (document.querySelector('.overlay, .modal-mask') !== null) return
+    if (document.querySelector('.overlay, .modal-mask, .setmodal') !== null) return
     const mod = event.ctrlKey || event.metaKey
     const key = event.key.toLowerCase()
     const run = (action: () => void): void => {
@@ -584,6 +596,17 @@ export function AppShell({ children }: { children: ReactNode }) {
       return
     }
     switch (key) {
+      case 'k':
+        run(() => {
+          if (searchRef.current) {
+            searchRef.current.focus()
+            searchRef.current.select()
+          } else {
+            setSideOpen(true)
+            requestAnimationFrame(() => searchRef.current?.focus())
+          }
+        })
+        break
       case 'n':
         run(act(() => navigate('/')))
         break
@@ -684,6 +707,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <>
           <aside className="side" style={{ width: leftPanel.width }}>
             <div className="side-head">
+              <FlightMark small />
               <span className="appname">Lcode</span>
               <span className="appver">v{APP_VERSION}</span>
             </div>
@@ -699,7 +723,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                   <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                 </svg>
-                {t('新对话')}
+                {t('新对话')}<kbd>{keyLabel('N')}</kbd>
               </a>
               <a
                 href="#"
@@ -718,6 +742,24 @@ export function AppShell({ children }: { children: ReactNode }) {
                 {t('打开文件夹…')}
               </a>
             </nav>
+            <div className="session-filter">
+              <Glyph name="search" size={15} />
+              <input ref={searchRef} value={query} placeholder={t('筛选会话')} aria-label={t('筛选会话')}
+                onChange={event => setQuery(event.target.value)}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing) return
+                  if (event.key === 'Escape') {
+                    if (query) setQuery('')
+                    else event.currentTarget.blur()
+                  }
+                  if (event.key === 'Enter' && filter) {
+                    const link = event.currentTarget.closest('aside')?.querySelector<HTMLAnchorElement>('.sitem')
+                    if (link) { link.click(); setQuery(''); event.currentTarget.blur() }
+                  }
+                }} />
+              {query ? <button aria-label={t('清除筛选')} onClick={() => { setQuery(''); searchRef.current?.focus() }}>×</button>
+                : <kbd>{keyLabel('K')}</kbd>}
+            </div>
             <div className="shead">{t('工作区')}</div>
             {/*
               会话树独立滚动：工作区/会话再多也只占侧栏高度，不挤压底部账户区。
@@ -725,10 +767,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             */}
             <div className="stree">
               {sessionGroups.length === 0 && recentSessions.length === 0 && (
-                <div className="sempty">{t('还没有会话')}</div>
+                <div className="sempty">{filter ? t('已加载的会话中没有匹配项') : t('还没有会话')}</div>
               )}
               {sessionGroups.map(([key, group]) => {
-                const open = !sidebar.collapsedWorkspaces.includes(key)
+                const open = !!filter || !sidebar.collapsedWorkspaces.includes(key)
                 const pinnedGroup = sidebar.pinnedWorkspaces.includes(key)
                 return (
                   <div className="sgroup" key={key}>
@@ -738,12 +780,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                         className="sgh"
                         aria-expanded={open}
                         title={group.name}
-                        onClick={() => toggleGroup(key)}
+                        disabled={!!filter} onClick={() => toggleGroup(key)}
                       >
                         <svg className={`sgc${open ? '' : ' closed'}`} width="12" height="12" viewBox="0 0 16 16" fill="none">
                           <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
-                        <span className="sgn">{group.name}</span>
+                        <Glyph name="folder" /><span className="sgn">{group.name}</span>
                       </button>
                       <span className="sgh-acts">
                         <button
@@ -799,20 +841,28 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* client 插件插槽（docs/30 §9）：侧边栏底部的小面板 */}
             <PluginSlot plugins={clientPlugins} slot="sidebar.bottom" />
             <div className="acct">
-              <div className="av">J</div>
+              <div className="av"><Glyph name="user" size={17} /></div>
               <div>
-                <div className="nm">jiahao</div>
-                <div className="em">{t('本地用户')}</div>
+                <div className="nm">{localName || t('本地用户')}</div>
               </div>
+              {hasUpdate(appUpdate) && (
+                <button
+                  className="ticon update-entry"
+                  title={t(appUpdate.canInstall ? '更新已就绪，查看详情' : '发现新版本，查看进度') + (appUpdate.version ? ` · v${appUpdate.version}` : '')}
+                  onClick={goSettingsSec('about')}
+                >
+                  <Glyph name={appUpdate.canInstall ? 'restart' : 'download'} size={17} />
+                </button>
+              )}
               <button className="ticon" title={t('设置（Ctrl+,）')} onClick={() => navigate('/settings')}>
-                ⚙
+                <Glyph name="settings" size={18} />
               </button>
             </div>
           </aside>
           <PanelSplitter side="left" panel={leftPanel} />
           </>
         )}
-        <main className="content">{children}</main>
+        <main className="content"><UpdateContext.Provider value={appUpdate}>{children}</UpdateContext.Provider></main>
       </div>
     </div>
   )

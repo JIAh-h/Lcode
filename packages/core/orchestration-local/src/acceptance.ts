@@ -5,7 +5,7 @@ import type { WorkerAcceptance, WorkerCheck, WorkerDispatchInput } from '@lcode/
 import { normalizePath } from '@lcode/util'
 
 /** 不执行自然语言里的命令。旧的单一「文件存在」判据可无歧义转换。 */
-export function checksFor(input: WorkerDispatchInput): readonly WorkerCheck[] {
+export function checksFor(input: Pick<WorkerDispatchInput, 'checks' | 'doneWhen'>): readonly WorkerCheck[] {
   if (input.checks === undefined) {
     const match = /^([^\s]+) exists(?: on disk)?$/i.exec(input.doneWhen?.trim() ?? '')
     return match ? [{ kind: 'fileExists', path: match[1]! }] : []
@@ -30,7 +30,7 @@ export interface Evidence {
 }
 
 const LIMIT = 2 * 1024 * 1024
-function outside(name: string) {
+export function outside(name: string) {
   return isAbsolute(name) || /[:\0]/.test(name) || name.split('/').includes('..')
 }
 type Snapshot = { state: 'missing' | 'unknown' | 'exists' } | { state: 'read'; data: Buffer }

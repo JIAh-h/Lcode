@@ -129,6 +129,24 @@ async function makeHarness(
   return { ctx, session, loop, adapter, prompts, models, registry, getSession };
 }
 
+it('结束检查期间取消时，不继续生成也不把回合记为完成', async () => {
+  const h = await makeHarness(textScript('提交验收'));
+  const loop = createAgentLoop({
+    ctx: h.ctx, getSession: h.getSession,
+    prepareTurn: async () => ({
+      stopBeforeStep: () => false,
+      requestNextStep: async () => {
+        void handle.cancel('user');
+        return true;
+      },
+    }),
+  });
+  const handle = await loop.create({ sessionId: asSessionId('s1'), id: asAgentId('a1') });
+  await handle.followup({ kind: 'text', text: '验证' });
+  expect(h.session.events().at(-1)).toMatchObject({ type: 'turn/end', data: { reason: 'cancelled' } });
+  expect(h.session.events().filter(e => e.type === 'request/header')).toHaveLength(1);
+});
+
 /** I1 捕获装饰器：记录每次请求的 atSeq / system / messages（docs/15 §2.1 的形状） */
 function captureDecorator(
   inner: LlmAdapter,

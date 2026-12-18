@@ -1,6 +1,6 @@
 {
   "name": "@lcode/plugin-manifest",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Lcode 扩展层：插件清单（lcode.json schema，文档 13）",
   "type": "module",
   "private": true,

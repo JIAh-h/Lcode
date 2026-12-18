@@ -6,7 +6,7 @@
  * 主进程用 `setTitleBarOverlay` 同步，非 overlay 平台（Linux）静默忽略。
  */
 export function syncWindowOverlayTheme(theme: 'light' | 'dark'): void {
-  void window.lcode.setWindowOverlayTheme(theme).catch(() => {
+  void window.lcode?.setWindowOverlayTheme?.(theme).catch(() => {
     // 桥不可用（老版本 preload / 测试环境）：主题照常切换
   })
 }

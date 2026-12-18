@@ -7,8 +7,8 @@ import { createLocalFileCheckpointService, LocalSessionsApi, readAttachment } fr
 import type { FileCheckpointService, RuntimeSessionsService } from '@lcode/session-api'
 import { InMemoryToolRegistry } from '@lcode/tools'
 import { createSystemPromptService } from '@lcode/system-prompt'
-import type { ContentBlock, SessionService, TodoItem } from '@lcode/session'
-import { deriveVisibleSurfaceItems } from '@lcode/session'
+import type { ContentBlock, SessionService } from '@lcode/session'
+import { deriveChatTodos, deriveVisibleSurfaceItems, deriveTaskProgress } from '@lcode/session'
 import { estimateTokens } from '@lcode/context-budget'
 import { initZstd } from '@lcode/session-persistence-jsonl'
 import type { CompactionUndoResult } from '@lcode/compaction'
@@ -160,7 +160,7 @@ import type { InprocessSubagentService } from '@lcode/subagent-inprocess'
 import type { OrchestrationService } from '@lcode/orchestration'
 import type { SessionRoleService } from './session-roles.ts'
 import { createAsyncSubagentTool, createAwaitSubagentTool, createSubagentTool } from '@lcode/tool-subagent'
-import { registerLocalOrchestration } from '@lcode/orchestration-local'
+import { createTaskPolicy, registerLocalOrchestration, taskPrompt } from '@lcode/orchestration-local'
 import { registerSessionRoles } from './session-roles.ts'
 import { registerLocalWatchdog } from './watchdog.ts'
 import { createDispatchWorkerTool } from './tool-dispatch-worker.ts'
@@ -594,9 +594,9 @@ function mountToolingBundle(options: AgentRuntimeOptions, sessions: LocalSession
     if (sessionId === undefined) return ''
     try {
       const events = sessions.sessionServiceFor(sessionId).events()
-      let latest: readonly TodoItem[] | undefined
-      for (const event of events) if (event.type === 'todo/write') latest = event.data.todos
-      return latest === undefined ? '' : renderTodoPrompt(latest)
+      const task = deriveTaskProgress(events)
+      if (task) return [taskPrompt(events, task), renderTodoPrompt(task.todos)].filter(Boolean).join('\n\n')
+      return renderTodoPrompt(deriveChatTodos(events))
     } catch {
       return ''
     }
@@ -1353,6 +1353,7 @@ function mountAgentBundle(
   const loop = createAgentLoop({
     ctx,
     getSession,
+    prepareTurn: createTaskPolicy(id => sessions.workspaceOf(id)),
     roleOf: (sessionId) => {
       try {
         return ctx.get('sessionRoles').roleOf(sessionId)
@@ -1814,6 +1815,7 @@ const BASE_SYSTEM_PROMPT = [
   '',
   '## 任务清单',
   '',
+  '- 根据上下文区分咨询和执行。咨询、研究、只读请求不做修改。复杂开发任务用 todo_write 的 tests 提前声明项目测试命令，再通过 shell 按权限执行。不得把建议或模糊确认当成提交、推送、发布授权。',
   '- 多步骤任务（大约 3 步及以上）开始时，用 todo_write 建立清单；每完成一步就更新状态（in-progress / done）。',
   '- 清单是整表替换。被打断、改变方向或恢复任务前，先确认清单里还有哪些未完成项，再继续。',
   '',

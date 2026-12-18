@@ -1,5 +1,6 @@
+import { Glyph } from './WorkspaceArt.tsx'
 import { useEffect, useRef, useState } from 'react'
-import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from 'react'
+import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode, Ref } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { QueuedMessage } from '../store/sessionBridge.ts'
 import { TextArea } from './controls.tsx'
@@ -188,6 +189,8 @@ export function ComposerBar({
   initialAttachments,
   enableSlash = true,
   onSlashCommand,
+  inputRef,
+  sendBlocked = false,
 }: {
   value: string
   onChange: (next: string) => void
@@ -237,6 +240,9 @@ export function ComposerBar({
   enableSlash?: boolean
   /** 宿主处理会话相关命令（compact/context/export/retry）；返回 true 表示已处理 */
   onSlashCommand?: ((name: string, args: string) => boolean) | undefined
+  inputRef?: Ref<HTMLTextAreaElement> | undefined
+  /** 调用方的草稿校验完整前保留文本和附件。暂停与续跑仍可用。 */
+  sendBlocked?: boolean
 }) {
   const prefs = useUiPrefs()
   const navigate = useNavigate()
@@ -446,6 +452,7 @@ export function ComposerBar({
   }
 
   const dispatchSend = (): void => {
+    if (sendBlocked) return
     onSend({ attachments, skills: selectedSkills, images })
     setSelectedSkills([])
     setImages([])
@@ -662,7 +669,8 @@ export function ComposerBar({
   /** 当前选中项的显示名；没选或找不到就显示引导文案 */
   const currentModelLabel =
     prefs.models.find((m) => m.name === prefs.defaultProvider)?.src ?? ''
-  const cannotSend = primaryAction === 'send' && value.trim() === '' && images.length === 0 && attachments.length === 0
+  const cannotSend = primaryAction === 'send' &&
+    (sendBlocked || (value.trim() === '' && images.length === 0 && attachments.length === 0))
   // 发送前非破坏性预警：只提示，不阻止发送。图片按固定预算计，技能正文由主进程展开
   const draftTokens = estimateText(value) + images.length * 1_200
   const projectedTokens = usedTokens + draftTokens
@@ -816,7 +824,7 @@ export function ComposerBar({
             <div className="slash-foot">{t('↑↓ 选择 · Enter 执行 · Tab 补全 · Esc 关闭')}</div>
           </div>
         ) : null}
-        <TextArea variant="bare" placeholder={placeholder} value={value} onChange={changeValue} onKeyDown={onKeyDown} onPaste={onPaste} />
+        <TextArea inputRef={inputRef} variant="bare" placeholder={placeholder} value={value} onChange={changeValue} onKeyDown={onKeyDown} onPaste={onPaste} />
       </div>
       <div className="cinbar">
         <PopMenu
@@ -939,7 +947,7 @@ export function ComposerBar({
           }}
           disabled={cannotSend}
         >
-          {primaryAction === 'pause' ? '■' : primaryAction === 'resume' ? '▶' : '↑'}
+          {primaryAction === 'pause' ? '■' : primaryAction === 'resume' ? '▶' : <Glyph name="send" size={18} />}
         </button>
       </div>
       {hint ? <div className="chint">{hint}</div> : null}

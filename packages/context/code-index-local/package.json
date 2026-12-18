@@ -1,6 +1,6 @@
 {
   "name": "@lcode/code-index-local",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "仓库语义索引：分块、embedding、SQLite 向量存储与 code_search 工具",
   "type": "module",
   "private": true,

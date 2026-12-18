@@ -1,0 +1,58 @@
+import { withoutRewoundTurns } from './surface.ts'
+import type { SessionEvent, TaskProgress, TaskReview, TodoItem } from './types.ts'
+
+/** 普通聊天沿用上一份清单，但不跨越显式任务边界。 */
+export function deriveChatTodos(log: readonly SessionEvent[]): readonly TodoItem[] {
+  let latest: readonly TodoItem[] = []
+  let inTask = false
+  for (const event of withoutRewoundTurns(log)) {
+    if (event.type === 'turn/start') inTask = false
+    if (event.type === 'task/started') {
+      inTask = true
+      latest = []
+    }
+    if (event.type === 'todo/write' && !inTask) latest = event.data.todos
+  }
+  return latest
+}
+
+/** 只显示当前回合接手的任务。回退时跟随事件边界，普通聊天不会继承上一项任务。 */
+export function deriveTaskProgress(log: readonly SessionEvent[]): TaskProgress | undefined {
+  const events = withoutRewoundTurns(log)
+  const start = events.findLastIndex(e => e.type === 'turn/start')
+  const task = events.slice(start).find(e => e.type === 'task/started')
+  if (!task || task.type !== 'task/started') return undefined
+  const { turn, goal, checks, constraints, repairOnce, originTurn } = task.data
+  let todos = task.data.todos
+  let review: TaskReview | undefined
+  let repairs = 0
+  let interrupted = false
+  const warnings: string[] = []
+  for (const event of events) {
+    if (event.type === 'task/repair' && event.data.turn >= originTurn) {
+      repairs++
+      review = undefined
+    }
+    if (event.seq <= task.seq) continue
+    if (event.type === 'user/message') warnings.push('本轮收到补充要求，请核对原有验收条件是否仍然适用')
+    if (event.type === 'todo/write') {
+      // 逐项匹配，包括重名步骤。拒收丢失步骤的快照，续跑仍使用上一次完整计划。
+      let matched = 0
+      for (const item of event.data.todos) {
+        if (task.data.todos[matched]?.text === item.text) matched++
+      }
+      if (matched !== task.data.todos.length) warnings.push('计划中有原定步骤被移除或改写')
+      else todos = event.data.todos
+    }
+    if (event.type === 'task/evaluated') review = event.data
+    if (event.type === 'turn/end') interrupted = event.data.reason !== 'completed'
+  }
+  return {
+    turn, goal, constraints, checks: review?.observedChecks ?? checks, repairOnce, todos, repairs,
+    ...(task.data.automatic ? { automatic: true } : {}),
+    status: interrupted ? 'interrupted' : review?.status ?? 'running',
+    reasons: interrupted ? ['执行中断，请先核对上次工具结果'] : review?.reasons ?? [],
+    changedPaths: review?.changedPaths ?? [],
+    warnings: [...new Set([...(review?.warnings ?? []), ...warnings])],
+  }
+}

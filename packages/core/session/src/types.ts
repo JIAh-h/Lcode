@@ -10,6 +10,29 @@ export interface WorkerAcceptance {
   readonly reasons: readonly string[]
 }
 
+export interface TaskSpec {
+  readonly automatic?: boolean
+  readonly goal: string
+  readonly constraints: readonly string[]
+  readonly checks: readonly WorkerCheck[]
+  readonly repairOnce: boolean
+  readonly todos: readonly TodoItem[]
+}
+
+export interface TaskReview {
+  readonly observedChecks?: readonly WorkerCheck[]
+  readonly turn: number
+  readonly status: WorkerAcceptance['status'] | 'blocked'
+  readonly reasons: readonly string[]
+  readonly changedPaths: readonly string[]
+  readonly warnings: readonly string[]
+}
+
+export interface TaskProgress extends TaskSpec, Omit<TaskReview, 'status'> {
+  readonly status: TaskReview['status'] | 'running' | 'interrupted'
+  readonly repairs: number
+}
+
 /**
  * ────────────────────────────────────────────────────────────────
  * Lcode 事件数据模型（文档 06 §2 + 22 §5 字段字典 + 22 §6 枚举）
@@ -257,6 +280,13 @@ export interface RequestContext {
  *   }
  */
 export interface SessionEventMap {
+  'task/started': TaskSpec & {
+    readonly turn: number
+    readonly originTurn: number
+    readonly baseline: readonly (readonly [string, string])[]
+  }
+  'task/evaluated': TaskReview
+  'task/repair': { readonly turn: number; readonly step: number; readonly reasons: readonly string[] }
   // ─────────── 结构边界 ───────────
   'turn/start': { readonly turn: number; readonly resumedFrom?: number }
   'turn/end': { readonly turn: number; readonly reason: TurnEndReason; readonly recoverable?: boolean; readonly errorCode?: string }
@@ -326,7 +356,7 @@ export interface SessionEventMap {
     }
   }
   /** 待办整表快照，last-write-wins */
-  'todo/write': { readonly todos: readonly TodoItem[] }
+  'todo/write': { readonly todos: readonly TodoItem[]; readonly tests?: readonly string[] }
   /** 计划模式：整值替换；退出原因让“确认执行”和“取消”在回放中可区分。 */
   'plan/mode': {
     readonly active: boolean

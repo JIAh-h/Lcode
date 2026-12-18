@@ -1,3 +1,4 @@
+import { FlightMark, Glyph } from '../components/WorkspaceArt.tsx'
 import { useEffect, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -11,7 +12,7 @@ import { PopMenu } from '../components/PopMenu.tsx'
 
 /**
  * P1 首页（文档 19 §3.1，布局对齐 Codex）。
- * 首次启动直接到这里——问候语 + 能力卡片 + 输入框，整体垂直居中。
+ * 首次启动直接到这里——问候语 + 输入框 + 快捷操作，整体垂直居中。
  * 未选择项目时输入框上方是「选择项目」：可选左侧已有项目、新建项目（系统文件夹选择框）、或直接把文件夹拖进窗口。
  * 模型配置在「设置 → 模型」；未配模型时，发出第一条消息后才提示（不阻断输入）。
  */
@@ -19,36 +20,33 @@ import { PopMenu } from '../components/PopMenu.tsx'
 type Proj = { name: string; path: string }
 
 /** 能力卡片：点击把示例任务填入输入框（沿用原型的可点击设计） */
-const CARDS: { ic: string; title: string; desc: string; preset: string }[] = [
+const CARDS: { ic: 'explore' | 'build' | 'review' | 'fix'; title: string; preset: string }[] = [
   {
-    ic: '⌕',
-    title: '探索并理解代码',
-    desc: '只读，不会改动任何文件',
-    preset: '帮我梳理这个项目的结构和主要功能',
+    ic: 'explore',
+    title: '探索项目',
+    preset: '只读分析这个项目的结构和主要功能',
   },
   {
-    ic: '✎',
-    title: '构建新功能或工具',
-    desc: '读取、编辑、运行，改动前先给你看',
+    ic: 'build',
+    title: '开发功能',
     preset: '我想构建一个新功能：',
   },
   {
-    ic: '✓',
-    title: '审查代码并提出建议',
-    desc: '找出问题与隐患，给出修改建议',
+    ic: 'review',
+    title: '审查改动',
     preset: '审查一下最近的改动，指出问题与风险',
   },
   {
-    ic: '⚒',
-    title: '修复问题与失败',
-    desc: '跑测试、看日志、定位并修掉',
-    preset: '现在有报错/测试不过，帮我定位原因',
+    ic: 'fix',
+    title: '修复问题',
+    preset: '帮我定位并修复这个问题：',
   },
 ]
 
 export function HomePage() {
   const navigate = useNavigate()
   const location = useLocation()
+  const editor = useRef<HTMLTextAreaElement>(null)
   const [text, setText] = useState('')
   const [proj, setProj] = useState<Proj | null>(null)
   const [pickOpen, setPickOpen] = useState(false)
@@ -187,7 +185,10 @@ export function HomePage() {
       if (pickRef.current && !pickRef.current.contains(e.target as Node)) setPickOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPickOpen(false)
+      if (e.key === 'Escape' && pickRef.current?.querySelector('.pickmenu')) {
+        setPickOpen(false)
+        pickRef.current.querySelector('button')?.focus()
+      }
     }
     document.addEventListener('click', close)
     document.addEventListener('keydown', onKey)
@@ -366,41 +367,26 @@ export function HomePage() {
       }}
       onDrop={onDrop}
     >
-      <div className="mark">
-        L<span>code</span>
-      </div>
-      <h1>
-        {proj ? (
-          <>
-            {t('我们应该在')} <em>{proj.name}</em>
-            {t('中做些什么？')}
-          </>
-        ) : (
-          t('我们要构建什么？')
-        )}
-      </h1>
-      <div className="hcards">
-        {CARDS.map((c) => (
-          <div key={c.title} className="hcard" title={t('点击填入示例任务')} onClick={() => setText(t(c.preset))}>
-            <div className="ic">{c.ic}</div>
-            <h3>{t(c.title)}</h3>
-            <p>{t(c.desc)}</p>
-          </div>
-        ))}
+      <div className="welcome">
+        <FlightMark />
+        <h1>{proj ? <>{t('我们应该在')} <em title={proj.path}>{proj.name}</em> {t('中做些什么？')}</> : t('今天想做什么？')}</h1>
       </div>
       <div className="hinput">
-        {/*
-         * 项目 + 模式：**输入框外的一行**。
-         *
-         * 放在 `.cin` 里面（旧布局）会把"这次在哪个目录做/用哪套工具"和"要说什么"
-         * 混成一体，视觉上像输入框的一部分。这两件事都属于"这一轮的前提"，
-         * 独立成行更好懂，也不会把气泡边框撑成两段。
-         */}
+        <div className="cin">
+          <ComposerBar
+            inputRef={editor}
+            value={text}
+            onChange={setText}
+            onSend={submit}
+            placeholder={t('描述一个任务，或直接问个问题…')}
+            orchestrationModel={asRouter ? routerModel : undefined}
+          />
+        </div>
         <div className="hinputmeta">
           <div className="projrow">
             {proj ? (
               <span className="proj" title={proj.path}>
-                📁 {proj.name}
+                <Glyph name="folder" /><span className="project-name">{proj.name}</span>
                 <button
                   className="projx"
                   title={t('取消选择，重新选择项目')}
@@ -416,7 +402,7 @@ export function HomePage() {
               </span>
             ) : (
               <span className="pickwrap" ref={pickRef}>
-                <button className="proj pick" onClick={() => setPickOpen(!pickOpen)}>
+                <button className="proj pick" aria-expanded={pickOpen} onClick={() => setPickOpen(!pickOpen)}>
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
                     <path
                       d="M2.5 4.5A1.5 1.5 0 014 3h2l1.5 2H12a1.5 1.5 0 011.5 1.5v5A1.5 1.5 0 0112 13H4a1.5 1.5 0 01-1.5-1.5v-7z"
@@ -430,7 +416,7 @@ export function HomePage() {
                   <div className="pickmenu">
                     <div className="picklab">{t('已有项目')}</div>
                     {projects.map((project) => (
-                      <a key={project.path} onClick={() => pickExisting(project)}>
+                      <button type="button" title={project.path} key={project.path} onClick={() => pickExisting(project)}>
                         <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
                           <path
                             d="M2.5 4.5A1.5 1.5 0 014 3h2l1.5 2H12a1.5 1.5 0 011.5 1.5v5A1.5 1.5 0 0112 13H4a1.5 1.5 0 01-1.5-1.5v-7z"
@@ -439,11 +425,11 @@ export function HomePage() {
                           />
                         </svg>
                         {project.name}
-                      </a>
+                      </button>
                     ))}
                     {projects.length === 0 && <div className="pickhint">{t('还没有打开过项目')}</div>}
                     <hr />
-                    <a
+                    <button type="button"
                       onClick={() => {
                         void pickFolder()
                       }}
@@ -452,7 +438,7 @@ export function HomePage() {
                         <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                       </svg>
                       {t('新建项目（选择文件夹…）')}
-                    </a>
+                    </button>
                     <div className="pickhint">{t('也可以把文件夹直接拖进窗口')}</div>
                   </div>
                 )}
@@ -500,41 +486,26 @@ export function HomePage() {
               }}
             />
           ) : null}
-        </div>
-        <div className="cin">
-          <ComposerBar
-            value={text}
-            onChange={setText}
-            onSend={submit}
-            placeholder={proj ? t('描述一个任务，或直接问个问题…') : t('描述一个任务；不选择项目时会放进「最近任务」…')}
-            orchestrationModel={asRouter ? routerModel : undefined}
-          />
-          {/*
-           * 编排调度会话（docs/26 §3.3）。
-           *
-           * 放在输入框下方而不是项目行：它改的是"这次会话做什么"，与"在哪个目录做"是两件事。
-           * 文案直接说清代价——Router 自己没有执行能力，用户才不会以为它是"更强的会话"。
-           */}
           <label className="orchestratetoggle" title={t('勾选后这次会话只做调度：可以派发 worker，但不能自己改文件或执行命令')}>
-            <input type="checkbox" checked={asRouter} onChange={(e) => setAsRouter(e.target.checked)} />
-            <span>{t('作为编排调度会话（可派发 worker，自己不执行）')}</span>
+            <input type="checkbox" checked={asRouter} onChange={e => setAsRouter(e.target.checked)} />
+            <span>{t('多代理调度')}</span>
           </label>
-          {/*
-           * 判据提示（docs/26 §9.3）。
-           *
-           * 为什么必须写：勾选之后 Router 连"帮我看看这个函数干嘛的"都会派 worker 去做——
-           * 这是对的（Router 不读仓库），但用户不知道，会觉得"这么点事也要起一个会话"。
-           * 与其放宽权限让 Router 自己读（会退化成普通会话），不如把判据说清楚。
-           */}
-          <div className="orchestratehint">
-            {t('需要拆分或并行的任务用它；单点问答用普通会话更省。')}
-            {asRouter && (
-              <span className="orchestratehint-warn">
-                {t('已勾选：接下来读代码、跑命令类的问题都会派给 worker 执行，由一个独立会话完成。')}
-              </span>
-            )}
-          </div>
         </div>
+        {asRouter && <div className="orchestratehint" role="status">{t('已勾选：接下来读代码、跑命令类的问题都会派给 worker 执行，由一个独立会话完成。')}</div>}
+      </div>
+      <div className="hcards">
+        {CARDS.map(c => (
+          <button key={c.title} type="button" className="hcard" title={t(c.preset)} onClick={() => {
+            setText(previous => previous.trim() ? previous.trimEnd() + '\n' + t(c.preset) : t(c.preset))
+            requestAnimationFrame(() => {
+              const input = editor.current
+              input?.focus()
+              if (input) input.setSelectionRange(input.value.length, input.value.length)
+            })
+          }}>
+            <Glyph name={c.ic} />{t(c.title)}
+          </button>
+        ))}
       </div>
       {dragOver && <div className="dropmask">{t('松开以打开该文件夹')}</div>}
       {/*

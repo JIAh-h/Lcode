@@ -279,7 +279,7 @@ describe('A. 对话闭环：一句话 → 回复 → 落盘 → 可查', () => {
 
   it('跑通一轮纯对话（无工具），事件写穿到 JSONL', async () => {
     const rt = await makeRuntime([textScript])
-    const sessionId = await runTurn(rt)
+    const sessionId = await runTurn(rt, '你好')
 
     const meta = await rt.sessions.meta({ session_id: sessionId })
     const file = join(home, meta.header.log_path)

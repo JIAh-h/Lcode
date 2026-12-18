@@ -122,6 +122,8 @@ const USAGE = `Lcode CLI — 可用命令：
 
 任务（无 GUI，共用桌面端内核）
   lcode run <任务描述> [--cwd <dir>] [--trust-workspace]
+  lcode run --task-file <文件> [--cwd <dir>] [--trust-workspace]
+  lcode run --session <id> "/continue-task 补充说明"
   lcode run --session <id> <补充要求> [--trust-workspace]
   lcode jobs list                 查看活动作业的驻留语义
   lcode jobs kill <id>            仅原运行时可执行；新 CLI 会明确拒绝接管
