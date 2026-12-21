@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { join, parse, resolve } from 'node:path'
 import { ReplayLlmAdapter } from '@lcode/llm-replay'
 import type { ReplayScript } from '@lcode/llm-replay'
 import type { LlmAdapter } from '@lcode/llm'
-import { ERROR_CODES, LcodeErrorImpl } from '@lcode/util'
+import { ERROR_CODES, LcodeErrorImpl, normalizePath } from '@lcode/util'
 import type { SandboxService } from '@lcode/sandbox'
 import type { LspService } from '@lcode/lsp'
 import type { WebService } from '@lcode/web'
@@ -848,6 +848,77 @@ describe('A. 装配的接线正确性', () => {
     expect(JSON.stringify(header)).not.toContain('SHOULD NOT LEAK INTO RECENT TASKS')
     expect(rt.sessions.workspaceOf(session_id)).toBeUndefined()
   })
+
+  it('无工作区时仅完全访问可查询本机，命令不回落到安装目录', async () => {
+    const policies: unknown[] = []
+    const rt = await makeRuntime([], {
+      ...enforcedSandbox,
+      wrap: async (argv, policy) => {
+        policies.push(policy)
+        return { enforced: true, wrappedArgv: argv }
+      },
+    })
+    const { session_id } = await rt.sessions.create({})
+    const dir = join(home, 'files')
+    mkdirSync(join(dir, 'folder'), { recursive: true })
+    writeFileSync(join(dir, 'folder', 'nested.txt'), 'nested')
+    writeFileSync(join(dir, 'local.txt'), 'ok')
+    const run = (name: string, args: unknown, sessionId = session_id) => rt.ctx.get('tools').execute(
+      { name, arguments: JSON.stringify(args), callId: name + sessionId },
+      { signal: new AbortController().signal, scope: { sessionId } },
+    )
+    const command = { command: process.platform === 'win32' ? 'cd' : 'pwd', description: '检查起点' }
+    for (const preset of ['只读', '工作区内修改'] as const) {
+      await rt.ctx.get('permissionPresets').set(preset)
+      expect((await run('shell', command)).ok).toBe(false)
+      expect((await run('glob', { pattern: '*', path: dir })).ok).toBe(false)
+      expect((await run('grep', { pattern: 'ok', path: dir })).ok).toBe(false)
+    }
+    await rt.ctx.get('permissionPresets').set('完全访问')
+    await expect(run('shell', command, 'missing')).rejects.toMatchObject({ message: expect.stringContaining('missing') })
+    expect((await run('write', { path: join(dir, 'no.txt'), content: 'no' })).ok).toBe(false)
+    expect((await run('read', { path: join(dir, 'local.txt') })).ok).toBe(true)
+    expect(await run('glob', { pattern: '*', path: dir })).toMatchObject({
+      ok: true, value: { total: 2, paths: ['folder', 'local.txt'].map(name => normalizePath(join(dir, name))) },
+    })
+    expect(await run('shell', command)).toMatchObject({ ok: true, value: { exitCode: 0 } })
+    expect(policies).toMatchObject([{ mode: 'danger-full-access', workspaceRoot: normalizePath(homedir()) }])
+    expect(rt.sessions.workspaceOf(session_id)).toBeUndefined()
+    const project = await rt.sessions.create({ cwd: dir })
+    expect((await run('shell', command, project.session_id)).ok).toBe(false)
+    rt.ctx.get('workspaceTrust').setTrusted(dir, true)
+    expect((await run('shell', { ...command, workdir: home }, project.session_id)).ok).toBe(true)
+    expect(policies.at(-1)).toMatchObject({ mode: 'danger-full-access', workspaceRoot: normalizePath(home) })
+  })
+
+  const helper = resolve('packages/sandbox/sandbox-win32/native/lcode-sandbox-win32.exe')
+  it.skipIf(process.platform !== 'win32' || !existsSync(helper))('Windows 原生助手允许完全访问会话从工作区内外查询盘根', async () => {
+    const project = join(home, 'project')
+    mkdirSync(project)
+    const rt = await createAgentRuntime({ home, sandboxHelperPaths: [helper], workspaceRoot: project })
+    runtime = rt
+    await rt.ctx.get('permissionPresets').set('完全访问')
+    rt.ctx.get('workspaceTrust').setTrusted(project, true)
+    const drive = parse(helper).root
+    for (const input of [{}, { cwd: project }]) {
+      const { session_id } = await rt.sessions.create(input)
+      const listing = await rt.ctx.get('tools').execute(
+        { name: 'glob', arguments: JSON.stringify({ pattern: '*', path: drive }), callId: 'list' },
+        { signal: new AbortController().signal, scope: { sessionId: session_id } },
+      )
+      const paths = (listing.value as { paths?: string[] } | undefined)?.paths ?? []
+      expect(listing.ok && paths.length > 0).toBe(true)
+      expect(paths.every(path => normalizePath(parse(path).dir) === normalizePath(drive))).toBe(true)
+      const result = await rt.ctx.get('tools').execute(
+        { name: 'shell', arguments: JSON.stringify({ command: 'dir /b ' + drive + ' >nul', description: '验证只读枚举盘根' }), callId: 'disk' },
+        { signal: new AbortController().signal, scope: { sessionId: session_id } },
+      )
+      expect(result).toMatchObject({ ok: true, value: { exitCode: 0 } })
+      expect(rt.sessions.sessionServiceFor(session_id).events()).toContainEqual(expect.objectContaining({
+        type: 'sandbox/profile', data: { mode: 'danger-full-access', profile: 'Job Object · danger-full-access' },
+      }))
+    }
+  }, 20000)
 
   it('`request/header` 记下完整模型输入配置（可重放审计点）', async () => {
     const rt = await makeRuntime([textScript])

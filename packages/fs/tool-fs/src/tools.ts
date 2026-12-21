@@ -1,5 +1,6 @@
 import { normalizePath } from '@lcode/fs'
 import type { FsService } from '@lcode/fs'
+import { sandboxPolicyOf } from '@lcode/tools'
 import type { ToolDefinition } from '@lcode/tools'
 import { expandHomePath } from '@lcode/util'
 import { resolve } from 'node:path'
@@ -71,7 +72,7 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
       const fromSession = deps.workspaceOf?.(sessionId)
       if (fromSession !== undefined && fromSession !== '') return fromSession
     }
-    return deps.workspaceRoot
+    return sandboxPolicyOf(opts.scope)?.workspaceRoot ?? deps.workspaceRoot
   }
 
   const fsFor = (opts: { readonly scope?: unknown }): FsService => {
@@ -235,10 +236,15 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
     },
   }
 
+  function searchIntent(parsed: unknown) {
+    const { path } = parsed as { path?: string }
+    return { summary: `搜索 ${path ?? '.'}`, paths: [{ path: path ?? '.', mode: 'read' as const }] }
+  }
+
   const glob: ToolDefinition = {
     name: 'glob',
     description:
-      '按文件名模式找文件（支持 * 与 **）。返回的 truncated 表示结果被截断了 —— ' +
+      '指定 path 和 pattern="*" 时只列该目录的直接子项（含文件夹），不递归。递归搜索文件请用 **/* 或 **/*.ts。返回的 truncated 表示结果被截断了 —— ' +
       '为 true 时请收窄模式，否则你会以为看到了全部。',
     card: 'search',
     presentationMeta: (_args, value) => {
@@ -259,18 +265,24 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
       },
       required: ['pattern'],
     },
-    // 只读且不返回文件内容，不触发审批
+    describeAction: searchIntent,
     execute: async (call, opts) => {
       const p = call.parsed as { pattern: string; path?: string; include?: string }
       const root = rootFor(opts)
+      const path = p.path === undefined ? root : absolute(root, p.path)
+      if (p.path && p.pattern === '*' && p.include === undefined) {
+        const names = await fsFor(opts).readdir(path)
+        return { paths: names.slice(0, 200).map(name => normalizePath(resolve(path, name))), total: names.length, truncated: names.length > 200 }
+      }
       return (await fsFor(opts).glob(p.pattern, {
-        path: p.path === undefined ? root : absolute(root, p.path),
+        path,
         ...(p.include === undefined ? {} : { include: p.include }),
       })) as never
     },
   }
 
   const grep: ToolDefinition = {
+    describeAction: searchIntent,
     name: 'grep',
     description:
       '在文件内容里搜正则，返回 path/line/column。\n' +

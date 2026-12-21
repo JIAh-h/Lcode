@@ -70,7 +70,8 @@ export interface SandboxReleaseResult {
 }
 
 export interface SandboxService {
-  status(): Promise<SandboxStatus>
+  /** 指定档位时按该档位需要的边界检查，默认检查工作区隔离。 */
+  status(mode?: SandboxMode): Promise<SandboxStatus>
   /**
    * 约束即将 spawn 的 argv。
    *

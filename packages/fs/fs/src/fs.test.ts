@@ -9,6 +9,15 @@ import { isInsideWorkspace, normalizePath } from './fs.ts'
  */
 
 describe('normalizePath', () => {
+  it('盘根保持绝对路径，UNC 保留共享前缀', () => {
+    expect(normalizePath('D:\\')).toBe('D:/')
+    expect(normalizePath('D:')).toBe('D:')
+    expect(normalizePath('\\\\host\\share\\folder')).toBe('//host/share/folder')
+    expect(isInsideWorkspace('D:/', 'D:/repo')).toBe(true)
+    expect(isInsideWorkspace('D:/', 'E:/repo')).toBe(false)
+    expect(isInsideWorkspace('/', '/tmp')).toBe(true)
+  })
+
   it('反斜杠归一成正斜杠（Windows 路径）', () => {
     expect(normalizePath('C:\\repo\\src\\a.ts')).toBe('C:/repo/src/a.ts')
   })

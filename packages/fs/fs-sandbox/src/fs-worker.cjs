@@ -15,7 +15,11 @@ const path = require('node:path')
 const readline = require('node:readline')
 const { createHash } = require('node:crypto')
 
-const normalizePath = (p) => p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/'
+// 独立 worker 无法导入 TS 工具包。与 @lcode/util 一样保留盘根和 UNC 前缀。
+const normalizePath = (p) => {
+  const normalized = path.normalize(p).replace(/\\/g, '/')
+  return normalized === path.parse(normalized).root ? normalized : normalized.replace(/\/$/, '')
+}
 
 /**
  * **root 必须取真实路径（realpath），不能用未展开的路径。**

@@ -1544,7 +1544,7 @@ function hostOf(url: string): string {
 const PERM_PILLS: readonly { id: PermissionPreset; ic: string; pd: string }[] = [
   { id: '只读', ic: 'RO', pd: '不会改动任何文件，适合先让它看代码' },
   { id: '工作区内修改', ic: 'WS', pd: '可改工作区文件；越界或高风险动作前询问' },
-  { id: '完全访问', ic: 'FU', pd: '哪里都能碰，但动手前问你' },
+  { id: '完全访问', ic: 'FU', pd: '可在工作区外运行本机命令，受当前账户权限限制。高风险操作仍需确认。' },
 ]
 
 interface SandboxStatusView {
@@ -1566,10 +1566,15 @@ function PermSection() {
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     void syncPermissionPresetFromMain().then(setState).catch(() => setState(undefined))
-    void window.lcode.sandbox.status()
-      .then((value) => setSandbox(value as SandboxStatusView))
-      .catch(() => setSandbox(null))
   }, [])
+  useEffect(() => {
+    let active = true
+    setSandbox(null)
+    void window.lcode.sandbox.status()
+      .then((value) => { if (active) setSandbox(value as SandboxStatusView) })
+      .catch(() => { if (active) setSandbox(null) })
+    return () => { active = false }
+  }, [cur])
   const selectPreset = (preset: PermissionPreset): void => {
     if (saving || preset === cur) return
     setSaving(true)
@@ -1609,7 +1614,10 @@ function PermSection() {
         <div className="srow">
           <div className="sl">{t('机制')}</div>
           <div className="sr">
-            <span className="src">{sandbox?.mechanism === 'none' || sandbox === null ? t('无（命令在无约束下运行）') : sandbox.mechanism}</span>
+            <span className="src">{sandbox === null ? t('读取中…') : sandbox.mechanism === 'none' ? t('无（命令在无约束下运行）') : sandbox.mechanism}</span>
+            {sandbox?.mechanism === 'Job Object' && cur === '完全访问' && (
+              <span className="src">{t('未选择工作区时，完全访问下的命令默认从用户主目录启动。Windows 仅管理进程树，不隔离命令的文件和网络访问。')}</span>
+            )}
           </div>
         </div>
         {sandbox?.reason !== undefined && sandbox.reason !== '' ? (

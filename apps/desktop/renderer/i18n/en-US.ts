@@ -650,8 +650,8 @@ export const EN: Readonly<Record<string, string>> = {
     'Can change workspace files; asks before out-of-scope or high-risk actions',
   '工作区内自动执行；高风险动作不打断、直接拒绝':
     'Runs inside the workspace without asking; high-risk actions are denied without a prompt',
-  '哪里都能碰；只对破坏性操作和数据外发确认': 'Can touch anything; confirms only destructive or data-egress actions',
-  '哪里都能碰，但动手前问你': 'Can touch anything, but asks first',
+  '可在工作区外运行本机命令，受当前账户权限限制。高风险操作仍需确认。': 'Can run local commands outside the workspace with your account permissions. High-risk actions still require confirmation.',
+  '未选择工作区时，完全访问下的命令默认从用户主目录启动。Windows 仅管理进程树，不隔离命令的文件和网络访问。': 'Without a workspace, full access starts commands in your home directory. Windows manages the process tree without isolating file or network access.',
 
   /* ── 会话流（stream 组件） ── */
   '过程记录 · {n} 步': 'Process log · {n} steps',

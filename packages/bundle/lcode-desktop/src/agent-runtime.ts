@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { InMemoryAgentStore } from '@lcode/agent'
 import { createAgentLoop } from '@lcode/agent-loop'
@@ -601,6 +602,12 @@ function mountToolingBundle(options: AgentRuntimeOptions, sessions: LocalSession
       return ''
     }
   }, { volatile: true })
+  systemPrompt.context('local-session', ({ sessionId }) => {
+    if (!sessionId || sessions.workspaceOf(sessionId) !== undefined) return ''
+    return '本次会话未设置工作区。不要把进程当前目录当成项目。完全访问时，本机查询的默认目录是用户主目录。' +
+      '查看磁盘或文件夹内容，优先调用 glob 并指定绝对路径和 pattern="*"，只列直接子项。' +
+      '若权限不足，请说明限制，不要反复更换命令尝试。'
+  })
   const unregisterPrompt = ctx.set('systemPrompt', systemPrompt)
   const workspaceOf = (sessionId: string) => sessions.workspaceOf(sessionId)
   const fs = ctx.has('fsFor') ? ctx.get('fsFor') : ctx.get('fs')
@@ -794,6 +801,7 @@ function mountPolicyBundle(options: AgentRuntimeOptions, services: DesktopServic
     webAllowlist,
     networkAudit,
     maxWebSearchesPerTurn: 5,
+    localDirectory: normalizePath(homedir()),
     mutationAuthority,
     workspaceOf: (id) => sessions.workspaceOf(id),
     getSession: (id) => {

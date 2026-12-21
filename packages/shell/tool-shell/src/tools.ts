@@ -1,3 +1,5 @@
+import { resolve } from 'node:path'
+import { expandHomePath, normalizePath } from '@lcode/util'
 import type { ShellService } from '@lcode/shell'
 import { sandboxPolicyOf } from '@lcode/tools'
 import type { ToolDefinition } from '@lcode/tools'
@@ -94,7 +96,9 @@ export function createShellTool(deps: ToolShellDeps): ToolDefinition {
         runInBackground?: boolean
       }
       const argv = shellArgvFor(p.command)
-      const workspace = p.workdir ?? workspaceOfCall(opts.scope) ?? workspaceRoot
+      const policy = sandboxPolicyOf(opts.scope)
+      const base = workspaceOfCall(opts.scope) ?? policy?.workspaceRoot ?? workspaceRoot
+      const workspace = p.workdir ? normalizePath(resolve(base, expandHomePath(p.workdir))) : base
       const result = await shell.run(argv, {
         // 按会话的工作区跑，而不是进程启动目录（见 ToolShellDeps.workspaceOf）
         cwd: workspace,
@@ -103,7 +107,10 @@ export function createShellTool(deps: ToolShellDeps): ToolDefinition {
         ...(agentIdOf(opts.scope) === undefined ? {} : { ownerAgentId: agentIdOf(opts.scope) }),
         ...(p.runInBackground === undefined ? {} : { runInBackground: p.runInBackground }),
         // 档位由权限钩子按当前预设写入 scope；缺省（直接调用/测试）才回落到 workspace-write。
-        sandboxPolicy: sandboxPolicyOf(opts.scope) ?? { mode: 'workspace-write', workspaceRoot: workspace },
+        // Windows helper 用 --workspace 启动子进程。受限档不能用 workdir 替换授权根。
+        sandboxPolicy: policy?.mode === 'danger-full-access'
+          ? { ...policy, workspaceRoot: workspace }
+          : policy ?? { mode: 'workspace-write', workspaceRoot: base },
         scope: opts.scope,
       })
       return result as never

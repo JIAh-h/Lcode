@@ -1,3 +1,4 @@
+import { normalizePath } from '@lcode/util'
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
@@ -194,9 +195,7 @@ declare module '@lcode/context' {
 }
 
 /** 路径工具（接口层统一，22 §7.3） */
-export function normalizePath(p: string): string {
-  return p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/'
-}
+export { normalizePath }
 
 /**
  * 解析真实路径（symlink/junction 跟随）；目标不存在时取最近存在祖先的真实路径再接回剩余段。
@@ -231,5 +230,5 @@ export function canonicalPath(path: string): string {
 export function isInsideWorkspace(workspaceRoot: string, target: string): boolean {
   const root = normalizePath(workspaceRoot)
   const t = normalizePath(target)
-  return t === root || t.startsWith(root + '/')
+  return root !== '' && (t === root || t.startsWith(root.endsWith('/') ? root : root + '/'))
 }

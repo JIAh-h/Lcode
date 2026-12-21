@@ -83,6 +83,8 @@ export function createWindowsSandboxBridge(options: WindowsSandboxBridgeOptions)
       }
     },
     async wrap(argv, policy): Promise<SandboxWrapResult> {
+      // helper 的命令行协议使用 full-access，未知名称会被当成 workspace-write。
+      const mode = policy.mode === 'danger-full-access' ? 'full-access' : policy.mode
       const candidate = helperPath
       if (candidate === undefined) {
         return { enforced: false, wrappedArgv: [...argv], degradationReason: 'Windows 原生沙箱 helper 尚未通过自检。' }
@@ -92,7 +94,7 @@ export function createWindowsSandboxBridge(options: WindowsSandboxBridgeOptions)
         prepared = await invoke(options.subprocess, [
           candidate, '--prepare', '--workspace', policy.workspaceRoot,
           '--network', policy.allowNetwork === true ? 'allow' : 'deny',
-          '--mode', policy.mode,
+          '--mode', mode,
         ])
       } catch (error) {
         // helper 自身起不来（路径/权限/被杀）时也要给出可定位的原因，而不是只报“包装失败”
@@ -132,8 +134,8 @@ export function createWindowsSandboxBridge(options: WindowsSandboxBridgeOptions)
       mergeRegistryPath()
       return {
         enforced: true,
-        mechanism: MECHANISM,
-        wrappedArgv: [candidate, '--run', '--workspace', policy.workspaceRoot, '--network', policy.allowNetwork === true ? 'allow' : 'deny', '--mode', policy.mode, '--', ...argv],
+        mechanism: mode === 'full-access' ? 'Job Object' : MECHANISM,
+        wrappedArgv: [candidate, '--run', '--workspace', policy.workspaceRoot, '--network', policy.allowNetwork === true ? 'allow' : 'deny', '--mode', mode, '--', ...argv],
       }
     },
     async wrapPty(argv, policy): Promise<SandboxWrapResult> {
@@ -188,8 +190,24 @@ export function createWindowsSandbox(options: WindowsSandboxOptions = {}): Sandb
     }
   }
 
-  const status = async (): Promise<SandboxStatus> => {
+  const status = async (mode?: ResolvedSandboxPolicy['mode']): Promise<SandboxStatus> => {
     lastProbe = await probe()
+    // 完全访问无需授予用户目录 AppContainer ACL。仅报告 Job Object 实际提供的边界。
+    if (mode === 'danger-full-access' && lastProbe.jobObject) {
+      const message = '完全访问下，命令以当前账户权限运行，未启用 AppContainer 文件和网络隔离。'
+      const unconfined = { state: 'unavailable' as const, plannedMechanism: MECHANISM, message }
+      return {
+        available: true, mechanism: 'Job Object', providerAvailable: true, degraded: false,
+        knownEscapeSurfaces: [message],
+        capabilities: {
+          platform: 'win32', mechanism: 'Job Object', reason: '',
+          boundaries: {
+            filesystem: unconfined, network: unconfined,
+            spawn: { state: 'enforced', plannedMechanism: 'Job Object', message: '进程树由 Job Object 管理' },
+          },
+        },
+      }
+    }
     const enforced = isEnforced(lastProbe)
     const reason = enforced ? undefined : lastProbe.reason ?? missingBoundaryReason(lastProbe)
     return {

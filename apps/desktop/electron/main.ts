@@ -2005,7 +2005,11 @@ ipcMain.handle('lcode:plugins.clientBundles', async () => {
 });
 ipcMain.handle('lcode:runtime.composition', async () => (await agentRuntime()).composition);
 /** 沙箱状态：机制、降级原因与三项边界（设置页只读展示）。 */
-ipcMain.handle('lcode:sandbox.status', async () => (await agentRuntime()).ctx.get('sandbox').status());
+ipcMain.handle('lcode:sandbox.status', async () => {
+  const { ctx } = await agentRuntime();
+  const full = ctx.get('permissionPresets').get() === '完全访问';
+  return ctx.get('sandbox').status(full ? 'danger-full-access' : undefined);
+});
 /**
  * 内置插件总览：全局插件来自实际组合快照，会话插件来自当前工具注册表。
  * 只读视图；启用/停用由代码与模式决定（见 @lcode/lcode-desktop 的 builtin-plugins）。

@@ -17,6 +17,22 @@ describe('WindowsSandboxProvider', () => {
     await expect(sandbox.wrap(['cmd.exe', '/c', 'echo ok'], policy)).resolves.toMatchObject({ enforced: false })
   })
 
+  it('完全访问在预检和运行时都使用原生 full-access 协议，并准确标注机制', async () => {
+    const proof = '{"appContainer":true,"workspaceAcl":false,"networkPolicy":true,"jobObject":true}'
+    const calls: (readonly string[])[] = []
+    const runner = probeSubprocess(proof, proof)
+    const bridge = createWindowsSandboxBridge({
+      subprocess: { spawn: async opts => { calls.push(opts.argv); return runner.spawn(opts) } },
+      helperPaths: ['C:/lcode/helper.exe'],
+      workspaceRoot: 'C:/repo',
+    })
+    await bridge.probe()
+    const wrapped = await bridge.wrap(['cmd.exe'], { mode: 'danger-full-access', workspaceRoot: 'D:/' })
+    expect(calls.at(-1)?.slice(-2)).toEqual(['--mode', 'full-access'])
+    expect(wrapped.mechanism).toBe('Job Object')
+    expect(wrapped.wrappedArgv.slice(-4)).toEqual(['--mode', 'full-access', '--', 'cmd.exe'])
+  })
+
   it('只有 AppContainer、ACL、网络能力和 Job Object 全部成立才报告 enforced', async () => {
     const sandbox = createWindowsSandbox({
       platform: 'win32',

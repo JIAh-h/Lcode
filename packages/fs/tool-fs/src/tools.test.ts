@@ -119,13 +119,17 @@ describe('describeAction：策略层拿得到意图', () => {
     expect(seen[0]!.summary).toBe('写入 src/a.ts')
   })
 
-  it('glob / grep 不申报路径（只读、不返回文件内容，不该触发审批）', async () => {
+  it('glob / grep 申报读取起点，未设置工作区时同样经过策略', async () => {
     const intents: unknown[] = []
     ctx.on('tools/pre-execute', (payload: { intent?: unknown }) => {
       intents.push(payload.intent)
     })
     await run('glob', { pattern: '**/*.ts' })
-    expect(intents).toEqual([undefined])
+    await run('grep', { pattern: 'example', path: root })
+    expect(intents).toMatchObject([
+      { paths: [{ path: '.', mode: 'read' }] },
+      { paths: [{ path: root, mode: 'read' }] },
+    ])
   })
 })
 

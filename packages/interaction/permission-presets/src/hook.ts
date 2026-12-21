@@ -4,7 +4,7 @@ import { canonicalPath, isInsideWorkspace } from '@lcode/fs'
 import type { FsMutationAuthority } from '@lcode/fs'
 import type { Impact, SessionService } from '@lcode/session'
 import '@lcode/sandbox'
-import type { SandboxService, SandboxStatus } from '@lcode/sandbox'
+import type { SandboxMode, SandboxService, SandboxStatus } from '@lcode/sandbox'
 import type { ToolActionIntent, ToolCall } from '@lcode/tools'
 import { withSandboxPolicy, withWebNetworkPolicy } from '@lcode/tools'
 import { ERROR_CODES, expandHomePath } from '@lcode/util'
@@ -75,6 +75,8 @@ export interface PolicyHookOptions {
   readonly presets: PermissionPresetService
   /** 某个会话的工作区根（从会话 header 的 cwd 读，不是 `process.cwd()`） */
   readonly workspaceOf: (sessionId: string) => string | undefined
+  /** 仅供已打开的无项目会话在完全访问下解析本机路径。不会注册为工作区。 */
+  readonly localDirectory?: string
   /** 取会话（审批事件要落到它的日志里） */
   readonly getSession: (sessionId: string) => SessionService | undefined
   /** 未明确可信的工作区只允许读取；此服务的持久化不属于工作区。 */
@@ -137,7 +139,16 @@ export function installPolicyHook(options: PolicyHookOptions): () => void {
       return next()
     }
 
-    const workspaceRoot = workspaceOf(sessionId)
+    const workspace = workspaceOf(sessionId)
+    const preset = presets.get()
+    const knobs = knobsOf(preset)
+    // 未选择项目与会话失效是两种状态。只为已打开会话的本机查询提供起点，
+    // 不把用户目录设为可信项目，也不扩展文件写入、终端或插件的授权。
+    const local = workspace === undefined && knobs.sandboxMode === 'danger-full-access'
+      && ['shell', 'read', 'glob', 'grep'].includes(payload.call.name)
+      && !payload.intent.paths?.some(p => p.mode === 'write')
+      && options.getSession(sessionId) !== undefined
+    const workspaceRoot = workspace ?? (local ? options.localDirectory : undefined)
     if (workspaceRoot === undefined) {
       /*
        * 没有工作区 → 无法判定"工作区边界"，但**不能一刀切拒绝所有路径操作**。
@@ -164,6 +175,10 @@ export function installPolicyHook(options: PolicyHookOptions): () => void {
        * （`describeAction` 给了摘要），但 `paths` 是空的，一旦走下面的
        * "全部路径都在可信目录内"判定就必然失败。
        */
+      if (payload.intent.argv !== undefined) {
+        payload.deny = '未设置工作区，无法为命令确定沙箱边界。请先选择工作区。'
+        return next()
+      }
       if (touched.length === 0) return next()
       const allTrusted = trustedRoots.length > 0
         && touched.every((p) => trustedRoots.some((root) => isInsideWorkspace(canonicalPath(root), canonicalPath(resolve(expandHomePath(p.path))))))
@@ -179,7 +194,7 @@ export function installPolicyHook(options: PolicyHookOptions): () => void {
         }
         return next()
       }
-      payload.deny = '拿不到这个会话的工作区根，无法判定路径边界（已按最保守方式拒绝）'
+      payload.deny = '未设置工作区，无法确定路径边界。请先选择工作区。'
       return next()
     }
 
@@ -188,8 +203,6 @@ export function installPolicyHook(options: PolicyHookOptions): () => void {
      * 必须按同一档位向 OS 沙箱申请，不能再各自硬编码 workspace-write。
      * 网络默认拒绝；shell 的 `network:true` 在审批通过后只对本次调用放开。
      */
-    const preset = presets.get()
-    const knobs = knobsOf(preset)
     const scopedPolicy = {
       mode: knobs.sandboxMode,
       workspaceRoot,
@@ -270,7 +283,7 @@ export function installPolicyHook(options: PolicyHookOptions): () => void {
 
     // 首次打开的目录默认不可信。读取仍可用于了解项目；写、shell 与终端等副作用
     // 必须等用户在桌面弹窗/设置/CLI 显式授予精确目录信任后才进入后续策略与审批。
-    if (isMutationIntent(payload.intent) && options.workspaceTrust?.isTrusted(workspaceRoot) === false) {
+    if (workspace !== undefined && isMutationIntent(payload.intent) && options.workspaceTrust?.isTrusted(workspaceRoot) === false) {
       payload.deny = '这个工作区尚未被信任；当前只允许读取。请先在工作区提示或设置中选择“信任此文件夹”。'
       return next()
     }
@@ -303,7 +316,7 @@ export function installPolicyHook(options: PolicyHookOptions): () => void {
       return next()
     }
 
-    const sandboxStatus = await statusForMutation(options.sandbox, payload.intent)
+    const sandboxStatus = await statusForMutation(options.sandbox, payload.intent, knobs.sandboxMode)
     /*
      * 只读档的硬边界：没有系统级沙箱时，shell/终端等带副作用的调用不能靠
      * “审批一次”放行——那等于只读档名存实亡。Provider 存在但工作区 ACL 尚未
@@ -395,10 +408,10 @@ function isSandboxRelevant(intent: ToolActionIntent): boolean {
   return isMutationIntent(intent)
 }
 
-async function statusForMutation(sandbox: SandboxService | undefined, intent: ToolActionIntent): Promise<SandboxStatus | undefined> {
+async function statusForMutation(sandbox: SandboxService | undefined, intent: ToolActionIntent, mode: SandboxMode): Promise<SandboxStatus | undefined> {
   if (sandbox === undefined || !isSandboxRelevant(intent)) return undefined
   try {
-    return await sandbox.status()
+    return await sandbox.status(mode)
   } catch {
     // 无法读取 Provider 状态和明确的 degraded 等价：不能把“状态查询出错”解释成安全。
     return {
