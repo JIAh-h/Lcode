@@ -22,7 +22,7 @@ await assert.rejects(
 )
 assert.equal(failures, 2)
 
-await assert.rejects(() => retry(async () => 1, 0), TypeError)
-await assert.rejects(() => retry(async () => 1, -1), TypeError)
-await assert.rejects(() => retry(async () => 1, 1.5), TypeError)
+assert.throws(() => retry(async () => 1, 0), TypeError)
+assert.throws(() => retry(async () => 1, -1), TypeError)
+assert.throws(() => retry(async () => 1, 1.5), TypeError)
 console.log('ok')

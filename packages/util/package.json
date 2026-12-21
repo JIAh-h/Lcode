@@ -1,6 +1,6 @@
 {
   "name": "@lcode/util",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Lcode 零依赖基础工具：品牌类型、LcodeError、无损 JSON、disposer、id、超时与重试",
   "type": "module",
   "private": true,

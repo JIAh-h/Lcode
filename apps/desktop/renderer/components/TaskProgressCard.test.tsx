@@ -59,6 +59,18 @@ describe('任务草稿', () => {
   })
 })
 
+it('逐项展示验收结论、时间和预估费用，支持指定修复次数', () => {
+  const html = renderToStaticMarkup(<TaskProgressCard task={{
+    ...task, usage: { tokens: 123, elapsedMs: 2345, cost: 0.25, incomplete: false },
+    results: [{ status: 'passed', reasons: [] }, { status: 'failed', reasons: ['失败'] }],
+  }} onContinue={() => {}} />)
+  expect(html).toContain('123 tokens')
+  expect(html).toContain('0.2500')
+  expect(html).toContain('验收通过')
+  expect(html).toContain('验收未通过')
+  expect(withTaskRepair('/task 调整\n/repair 3', false)).toBe('/task 调整')
+})
+
 describe('任务进度卡', () => {
   it('显示目标、完成进度、条件、证据、阻塞原因和修复次数', () => {
     const html = renderToStaticMarkup(<TaskProgressCard task={task} onContinue={() => {}} />)

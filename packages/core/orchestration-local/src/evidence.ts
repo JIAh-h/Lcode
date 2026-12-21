@@ -1,7 +1,9 @@
+import { relative, resolve } from 'node:path'
+import { expandHomePath } from '@lcode/util'
 import type { SessionEvent } from '@lcode/session'
 
 /** 仅从传入的原始工具结果取证。回合切换和后续文件变更会使旧测试失效。 */
-export function collectArtifacts(events: readonly SessionEvent[], tests?: ReadonlySet<string>) {
+export function collectArtifacts(events: readonly SessionEvent[], tests?: ReadonlySet<string>, root?: string) {
   const calls = new Map<string, { name: string; args: Record<string, unknown> }>()
   const changed = new Set<string>()
   const accessed = new Set<string>()
@@ -41,8 +43,11 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
       }
       if (name === 'shell' && typeof args.command === 'string') {
         const result = parseRecord(message.content)
+        const atRoot = args.workdir === undefined || args.workdir === '' ||
+          (root !== undefined && typeof args.workdir === 'string' &&
+            relative(root, resolve(root, expandHomePath(args.workdir))) === '')
         if (failed) commands.set(args.command, 'failed')
-        else if (result.kind === 'foreground' && typeof result.exitCode === 'number' && !args.workdir) {
+        else if (result.kind === 'foreground' && typeof result.exitCode === 'number' && atRoot) {
           const ok = result.exitCode === 0 && !result.signal && !result.timedOut && !result.aborted
           if (result.signal || result.timedOut || result.aborted) unsafeRetry = true
           commands.set(args.command, ok ? 'passed' : 'failed')

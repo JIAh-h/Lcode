@@ -446,3 +446,27 @@ describe('T08 普通会话编程任务离线评测', () => {
     expect(readFileSync(join(workspace, 'port.mjs'), 'utf8')).toBe(source)
   }))
 })
+
+it('可信工作区的自动任务可修复失败测试并逐项验收', async () => fixture(async ({ start, workspace }) => {
+  const rt = await start([
+    edit('first', original, incomplete), runTests('fail'), say(),
+    edit('retry', incomplete, repaired), runTests('pass'), say(),
+  ])
+  const { events } = await startTask(rt, workspace, '修改 port.mjs，运行测试')
+  expect(shellExitCodes(events)).toEqual([1, 0])
+  expect(deriveTaskProgress(events)).toMatchObject({
+    status: 'passed', repairs: 1, results: [{ status: 'passed' }, { status: 'passed' }],
+  })
+}))
+
+it('从已闭合任务创建分支，在新会话重新运行检查并保留原会话结论', async () => fixture(async ({ start, workspace }) => {
+  const rt = await start([edit('first', original, incomplete), runTests('fail'), say(),
+    edit('next', incomplete, repaired), runTests('pass'), say()])
+  const { events, sessionId } = await startTask(rt, workspace, taskPrompt())
+  await rt.sessions.flush({ session_id: sessionId })
+  const branch = await rt.sessions.fork({ source_session_id: sessionId, boundary: events.length })
+  const agent = await rt.agents.resume({ session_id: branch.session_id })
+  const updated = await send(rt, branch.session_id, agent.agent_id, '/continue-task')
+  expect(deriveTaskProgress(updated)?.status).toBe('passed')
+  expect(deriveTaskProgress(history(rt, sessionId))?.status).toBe('failed')
+}))

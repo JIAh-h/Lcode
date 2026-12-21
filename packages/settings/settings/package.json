@@ -1,6 +1,6 @@
 {
   "name": "@lcode/settings",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Lcode 能力层接口：设置（六层配置模型 D19，ctx.settings）",
   "type": "module",
   "private": true,

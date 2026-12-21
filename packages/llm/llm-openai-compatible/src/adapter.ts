@@ -328,11 +328,12 @@ export class OpenAiCompatibleAdapter implements LlmAdapter {
        * 一句笼统的失败——因为真实错误被吞在引擎里，界面上只剩"没能跑起来"。
        */
       if (isUsageObject(parsed.usage)) {
+        const cached = parsed.usage.prompt_tokens_details?.cached_tokens ?? parsed.usage.prompt_cache_hit_tokens
         usage = {
           input: parsed.usage.prompt_tokens ?? 0,
           output: parsed.usage.completion_tokens ?? 0,
-          ...(parsed.usage.prompt_tokens_details?.cached_tokens !== undefined
-            ? { cacheRead: parsed.usage.prompt_tokens_details.cached_tokens }
+          ...(typeof cached === 'number'
+            ? { cacheRead: cached }
             : {}),
         }
         yield { type: 'usage', usage }
@@ -572,6 +573,7 @@ interface OpenAiStreamChunk {
   readonly usage?: {
     readonly prompt_tokens?: number
     readonly completion_tokens?: number
+    readonly prompt_cache_hit_tokens?: number
     readonly prompt_tokens_details?: { readonly cached_tokens?: number }
   } | null
 }

@@ -1,6 +1,12 @@
 import { withoutRewoundTurns } from './surface.ts'
 import type { SessionEvent, TaskProgress, TaskReview, TodoItem } from './types.ts'
 
+/** 从计划与工具事件识别项目检查，仅用于归类和验收，不授予命令执行权限。 */
+export function isTaskCheckCommand(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 1024 &&
+    /^(?:(?:pnpm|npm|yarn) (?:run )?(?:test|typecheck|check|lint|build)|node --test|pytest|python -m pytest|cargo test|go test)(?: [\w./@=-]+)*$/.test(value)
+}
+
 /** 普通聊天沿用上一份清单，但不跨越显式任务边界。 */
 export function deriveChatTodos(log: readonly SessionEvent[]): readonly TodoItem[] {
   let latest: readonly TodoItem[] = []
@@ -27,6 +33,7 @@ export function deriveTaskProgress(log: readonly SessionEvent[]): TaskProgress |
   let review: TaskReview | undefined
   let repairs = 0
   let interrupted = false
+  let phase: TaskProgress['phase'] = 'planning'
   const warnings: string[] = []
   for (const event of events) {
     if (event.type === 'task/repair' && event.data.turn >= originTurn) {
@@ -34,6 +41,16 @@ export function deriveTaskProgress(log: readonly SessionEvent[]): TaskProgress |
       review = undefined
     }
     if (event.seq <= task.seq) continue
+    if (event.type === 'task/repair') phase = 'repairing'
+    if (event.type === 'tool/call') {
+      if (event.data.name === 'shell') {
+        let command: unknown
+        try { command = JSON.parse(event.data.arguments)?.command } catch { /* 无效参数不是验证证据 */ }
+        const declared = checks.some(check => check.kind === 'commandSucceeded' && check.command === command)
+        phase = declared || isTaskCheckCommand(command)
+          ? 'verifying' : 'executing'
+      } else if (['write', 'edit', 'delete'].includes(event.data.name)) phase = 'executing'
+    }
     if (event.type === 'user/message') warnings.push('本轮收到补充要求，请核对原有验收条件是否仍然适用')
     if (event.type === 'todo/write') {
       // 逐项匹配，包括重名步骤。拒收丢失步骤的快照，续跑仍使用上一次完整计划。
@@ -47,9 +64,18 @@ export function deriveTaskProgress(log: readonly SessionEvent[]): TaskProgress |
     if (event.type === 'task/evaluated') review = event.data
     if (event.type === 'turn/end') interrupted = event.data.reason !== 'completed'
   }
+  const { automatic, deliverables, suggestions, budget, repairLimit } = task.data
   return {
+    ...(!review && !interrupted ? { phase } : {}),
+    ...(deliverables ? { deliverables } : {}),
+    ...(suggestions ? { suggestions } : {}),
+    ...(budget ? { budget } : {}),
+    ...(repairLimit !== undefined ? { repairLimit } : {}),
+    ...(review?.results ? { results: review.results } : {}),
+    ...(review?.failure ? { failure: review.failure } : {}),
+    ...(review?.usage ? { usage: review.usage } : {}),
     turn, goal, constraints, checks: review?.observedChecks ?? checks, repairOnce, todos, repairs,
-    ...(task.data.automatic ? { automatic: true } : {}),
+    ...(automatic ? { automatic: true } : {}),
     status: interrupted ? 'interrupted' : review?.status ?? 'running',
     reasons: interrupted ? ['执行中断，请先核对上次工具结果'] : review?.reasons ?? [],
     changedPaths: review?.changedPaths ?? [],

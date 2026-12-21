@@ -8,6 +8,7 @@ const OPTIONS = {
   '/changed': { label: '文件已变更', field: '工作区相对路径' },
   '/contains': { label: '文件包含文本', field: '工作区相对路径' },
   '/within': { label: '文件变更范围', field: '工作区相对路径' },
+  '/budget': { label: '任务预算', field: '秒数 Token上限 [费用上限 输入单价 输出单价]' },
   '/test': { label: '命令退出码为零', field: '验收命令' },
 } as const
 type TaskOption = keyof typeof OPTIONS
@@ -36,7 +37,7 @@ export function appendTaskOption(value: string, option: TaskOption, input: strin
 }
 
 export function withTaskRepair(value: string, enabled: boolean): string {
-  const lines = value.split(/\r?\n/).filter(line => line.trim() !== '/repair')
+  const lines = value.split(/\r?\n/).filter(line => !/^\/repair(?:\s|$)/.test(line.trim()))
   if (enabled) return lines.join('\n').trimEnd() + '\n/repair'
   return lines.join('\n')
 }
@@ -50,7 +51,7 @@ export function TaskDraftOptions({ value, onChange }: {
   const [fragment, setFragment] = useState('')
   const goalMissing = taskDraftGoal(value) === ''
   const updated = appendTaskOption(value, option, parameter, fragment)
-  const repair = value.split(/\r?\n/).some(line => line.trim() === '/repair')
+  const repair = value.match(/^\/repair(?:[ \t]+([1-3]))?[ \t]*$/m)
 
   return (
     <div className="taskdraft">
@@ -91,9 +92,13 @@ export function TaskDraftOptions({ value, onChange }: {
             <button type="submit" className="btn mini" disabled={updated === value}>{t('添加到草稿')}</button>
           </form>
           <label className="taskdraft-repair">
-            <input type="checkbox" checked={repair} onChange={event => onChange(withTaskRepair(value, event.target.checked))} />
-            {t('验收失败时尝试修复一次')}
+            <input type="checkbox" checked={!!repair} onChange={event => onChange(withTaskRepair(value, event.target.checked))} />
+            {t('允许有限修复')}
           </label>
+          {repair && <select aria-label={t('修复次数上限')} value={repair[1] ?? '1'}
+            onChange={event => onChange(value.replace(repair[0], '/repair ' + event.target.value))}>
+            {[1, 2, 3].map(n => <option value={n} key={n}>{t('最多 {n} 次', { n })}</option>)}
+          </select>}
         </details>
       )}
     </div>

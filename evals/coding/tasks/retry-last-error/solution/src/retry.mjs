@@ -5,10 +5,14 @@
  * @param {number} attempts
  * @returns {Promise<T>}
  */
-export async function retry(task, attempts) {
+export function retry(task, attempts) {
   if (!Number.isInteger(attempts) || attempts <= 0) {
     throw new TypeError('attempts must be a positive integer')
   }
+  return run(task, attempts)
+}
+
+async function run(task, attempts) {
   let lastError
   for (let i = 0; i < attempts; i += 1) {
     try {

@@ -484,7 +484,7 @@ export function registerLocalOrchestration(
     else if (end.data.reason !== 'completed') {
       outcome = end.data.reason === 'error' ? 'failed' : 'cancelled'
     }
-    const { artifacts, evidence } = collectArtifacts(events.slice(Math.max(0, events.findLastIndex(e => e.type === 'turn/start'))))
+    const { artifacts, evidence } = collectArtifacts(events.slice(Math.max(0, events.findLastIndex(e => e.type === 'turn/start'))), undefined, record.workspace)
     let acceptance = outcome !== 'completed' || !session
       ? { status: 'unverified' as const, reasons: ['执行未完成或会话不可用'] }
       : await verifyChecks(record.workspace, record.checks, record.baseline, evidence)

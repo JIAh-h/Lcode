@@ -1,6 +1,6 @@
 {
   "name": "@lcode/cli",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Lcode headless CLI（另一个前端，不是简化版，文档 10 §8 / 20 §7.2）",
   "type": "module",
   "private": true,

@@ -11,6 +11,16 @@ export interface WorkerAcceptance {
 }
 
 export interface TaskSpec {
+  readonly deliverables?: readonly string[]
+  readonly suggestions?: readonly string[]
+  readonly repairLimit?: number
+  readonly budget?: {
+    readonly seconds: number
+    readonly tokens: number
+    readonly cost?: number
+    readonly inputRate?: number
+    readonly outputRate?: number
+  }
   readonly automatic?: boolean
   readonly goal: string
   readonly constraints: readonly string[]
@@ -20,6 +30,9 @@ export interface TaskSpec {
 }
 
 export interface TaskReview {
+  readonly failure?: 'approval' | 'budget' | 'unsafe' | 'stalled' | 'missing' | 'failed' | 'review'
+  readonly results?: readonly WorkerAcceptance[]
+  readonly usage?: { readonly elapsedMs: number; readonly tokens: number; readonly cost?: number; readonly incomplete: boolean }
   readonly observedChecks?: readonly WorkerCheck[]
   readonly turn: number
   readonly status: WorkerAcceptance['status'] | 'blocked'
@@ -31,6 +44,7 @@ export interface TaskReview {
 export interface TaskProgress extends TaskSpec, Omit<TaskReview, 'status'> {
   readonly status: TaskReview['status'] | 'running' | 'interrupted'
   readonly repairs: number
+  readonly phase?: 'planning' | 'executing' | 'verifying' | 'repairing'
 }
 
 /**

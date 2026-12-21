@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tool-plugin",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "插件安装/启用工具：让模型把造出来的插件真正装上",
   "type": "module",
   "private": true,

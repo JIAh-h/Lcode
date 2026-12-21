@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { asSessionId } from '@lcode/util'
 import { InMemorySessionStore } from '@lcode/session'
 import type { SessionEvent, SessionEventMap } from '@lcode/session'
@@ -185,4 +186,16 @@ describe('collectArtifacts', () => {
       scopeUncertain: true, unsafeRetry: true,
     })
   })
+})
+
+it('显式指定根目录可以验收，但子目录、外部路径和未知根不可以', () => {
+  const root = resolve('fixture')
+  for (const workdir of ['.', root, 'sub', '..']) {
+    const store = log()
+    call(store, 'check', 'shell', { command: 'pnpm test', workdir })
+    result(store, 'check', shellResult(0))
+    const { evidence } = collectArtifacts(store.events(), new Set(['pnpm test']), root)
+    expect(evidence.commands.get('pnpm test')).toBe(['.', root].includes(workdir) ? 'passed' : 'unverified')
+    expect(collectArtifacts(store.events()).evidence.commands.get('pnpm test')).toBe('unverified')
+  }
 })

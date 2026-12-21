@@ -1361,7 +1361,7 @@ function mountAgentBundle(
   const loop = createAgentLoop({
     ctx,
     getSession,
-    prepareTurn: createTaskPolicy(id => sessions.workspaceOf(id)),
+    prepareTurn: createTaskPolicy(id => sessions.workspaceOf(id), root => ctx.get('workspaceTrust').isTrusted(root)),
     roleOf: (sessionId) => {
       try {
         return ctx.get('sessionRoles').roleOf(sessionId)

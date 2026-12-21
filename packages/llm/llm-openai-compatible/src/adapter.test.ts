@@ -583,12 +583,12 @@ describe('① 流式翻译：SSE → StreamChunk', () => {
     expect(withoutCache.messages[0]).toEqual({ role: 'system', content: '稳定前缀' })
   })
 
-  it('usage 带上（含缓存命中），随 done 一起给出', async () => {
+  it.each([{ prompt_tokens_details: { cached_tokens: 100 } }, { prompt_cache_hit_tokens: 100 }])('usage 带上缓存命中 %j', async cache => {
     const adapter = makeAdapter({
       fetch: (async () =>
         sse([
           { choices: [{ delta: { content: 'hi' } }] },
-          { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 8, prompt_tokens_details: { cached_tokens: 100 } } },
+          { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 8, ...cache } },
         ])) as typeof globalThis.fetch,
     })
     const call = await adapter.prepareCall({ provider: 'custom', model: 'm' }, { signal: new AbortController().signal })

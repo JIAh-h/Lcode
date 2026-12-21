@@ -11,6 +11,8 @@ const STATUS_LABELS: Record<TaskProgress['status'], string> = {
   interrupted: '已中断，待核实',
 }
 
+const PHASE_LABELS = { planning: '分析与规划', executing: '执行中', verifying: '验证中', repairing: '修复中' } as const
+
 const CHECK_LABELS: Record<WorkerCheck['kind'], string> = {
   fileExists: '文件存在',
   fileChanged: '文件已变更',
@@ -69,11 +71,13 @@ export function TaskProgressCard({ task, continueDisabled, onContinue }: {
     }
   }, [])
   const done = task.todos.filter(todo => todo.status === 'done').length
+  const label = task.status === 'running' && task.phase ? PHASE_LABELS[task.phase]
+    : task.automatic && task.status === 'passed' ? '已执行的检查通过' : STATUS_LABELS[task.status]
   const title = task.goal || t('任务定义无效')
   return (
     <details className="task-progress" ref={details}>
       <summary className="turnchip-head task-progress-summary" title={title}>
-        <span className={`task-progress-state task-progress-${task.status}`}>{t(task.automatic && task.status === 'passed' ? '已执行的检查通过' : STATUS_LABELS[task.status])}</span>
+        <span className={`task-progress-state task-progress-${task.status}`}>{t(label)}</span>
         <span className="turnchip-label">{title}</span>
         {task.todos.length > 0 ? (
           <span className="turnchip-count" aria-label={t('已完成 {done} 项，共 {total} 项', { done, total: task.todos.length })}>
@@ -83,6 +87,13 @@ export function TaskProgressCard({ task, continueDisabled, onContinue }: {
       </summary>
       <div className="task-progress-panel">
         <strong>{title}</strong>
+        {task.usage && <p>{Math.ceil(task.usage.elapsedMs / 1000)} s · {task.usage.tokens.toLocaleString()} tokens
+          {task.usage.cost !== undefined && ' · ' + t('预估费用') + ' ' + task.usage.cost.toFixed(4)}
+          {task.usage.incomplete && ' · ' + t('用量不完整')}</p>}
+        {task.budget && <p>{t('任务预算')} · {task.budget.seconds} s · {task.budget.tokens} tokens
+          {task.budget.cost !== undefined && ' · ' + t('费用上限') + ' ' + task.budget.cost}</p>}
+        {task.deliverables && task.deliverables.length > 1 && <TaskNotes title="交付项" notes={task.deliverables} />}
+        {task.suggestions?.length && !task.checks.length ? <TaskNotes title="可选项目检查" notes={task.suggestions} /> : null}
         {task.todos.length > 0 && <progress value={done} max={task.todos.length} aria-label={t('任务清单')} />}
         {task.repairs > 0 ? <p>{t('已尝试修复 {n} 次', { n: task.repairs })}</p> : null}
         <TaskNotes title="验收说明" notes={task.reasons} translate />
@@ -108,6 +119,8 @@ export function TaskProgressCard({ task, continueDisabled, onContinue }: {
             <ul>
               {task.checks.map((check, index) => (
                 <li key={index}>
+                  {task.results?.[index] && <b className={'task-progress-' + task.results[index]!.status}>
+                    {t(STATUS_LABELS[task.results[index]!.status])} · </b>}
                   <span>{t(CHECK_LABELS[check.kind])} </span>
                   <code>{check.kind === 'commandSucceeded' ? check.command : check.path}</code>
                   {check.kind === 'fileContains' ? <code>{` · ${check.text}`}</code> : null}

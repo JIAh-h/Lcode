@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -31,7 +32,29 @@ interface EvalTaskConfig {
   readonly agentTimeoutMs?: number | undefined
 }
 
+interface FunctionCase {
+  readonly id: string
+  readonly title: string
+  readonly goal: string
+  readonly solution: string
+  readonly example: [unknown[], unknown]
+  readonly hidden: [unknown[], unknown][]
+}
+
+function writeCases(workspace: string, file: string, cases: readonly FunctionCase['example'][]) {
+  writeFileSync(join(workspace, file), [
+    "import assert from 'node:assert/strict'",
+    "import { solve } from './solution.mjs'",
+    'for (const [args, expected] of ' + JSON.stringify(cases) + ') {',
+    '  const before = structuredClone(args)',
+    '  assert.deepEqual(solve(...args), expected)',
+    '  assert.deepEqual(args, before)',
+    '}',
+  ].join('\n') + '\n', { flag: 'wx' })
+}
+
 interface EvalTask {
+  readonly exampleCase?: FunctionCase
   readonly dir: string
   readonly config: EvalTaskConfig
 }
@@ -44,6 +67,11 @@ interface TestRun {
 }
 
 interface EvalResult {
+  readonly cachedInput: number
+  readonly missingUsage: number
+  readonly missingCache: number
+  readonly requests: number
+  readonly checkFailures: readonly string[]
   readonly taskProgress?: Pick<TaskProgress, 'status' | 'repairs'>
   readonly falseCompletion?: boolean
   readonly id: string
@@ -68,6 +96,23 @@ interface EvalOptions {
   readonly keep: boolean
   readonly out?: string | undefined
   readonly verbose: boolean
+}
+
+function suiteFingerprint(tasks: readonly EvalTask[]) {
+  const hash = createHash('sha256')
+  for (const task of tasks) {
+    hash.update(JSON.stringify([task.config, task.exampleCase]))
+    if (task.exampleCase) continue
+    for (const folder of ['fixture', 'hidden']) {
+      const dir = join(task.dir, folder)
+      if (!existsSync(dir)) continue
+      for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile())
+        .map(e => join(e.parentPath, e.name)).sort()) {
+        hash.update(JSON.stringify([folder, entry.slice(dir.length).replaceAll('\\', '/'), readFileSync(entry, 'base64')]))
+      }
+    }
+  }
+  return hash.digest('hex')
 }
 
 export async function runEvalCommand(argv: readonly string[]): Promise<number> {
@@ -122,8 +167,14 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
       if (task === undefined) continue
       console.log(`\n[${index + 1}/${selected.length}] ${task.config.id} · ${task.config.title}`)
       const workspace = join(root, `workspace-${task.config.id}`)
-      cpSync(join(task.dir, 'fixture'), workspace, { recursive: true })
+      const example = task.exampleCase
+      if (example) {
+        mkdirSync(workspace)
+        writeFileSync(join(workspace, 'solution.mjs'), 'export function solve(...args) { throw new Error("TODO") }\n')
+        writeCases(workspace, 'public.test.mjs', [example.example])
+      } else cpSync(join(task.dir, 'fixture'), workspace, { recursive: true })
       const started = Date.now()
+      const counters = { cachedInput: 0, missingUsage: 0, missingCache: 0, requests: 0, checkFailures: [] as string[] }
       let reason = options.dryRun ? 'solution' : 'error'
       let error: string | undefined
       let toolCalls = 0
@@ -132,7 +183,9 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
       let taskProgress: EvalResult['taskProgress']
       if (options.dryRun) {
         const solution = join(task.dir, 'solution')
-        if (!existsSync(solution)) {
+        if (example) {
+          writeFileSync(join(workspace, 'solution.mjs'), 'export const solve = ' + example.solution + '\n')
+        } else if (!existsSync(solution)) {
           error = '缺少 solution/，无法 dry-run'
           reason = 'dry-run-failed'
         } else {
@@ -140,7 +193,7 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
         }
       } else if (runtime !== undefined) {
         try {
-          const stats = await runAgent(runtime, task, workspace, options)
+          const stats = await runAgent(runtime, task, workspace, options, counters)
           reason = stats.reason
           toolCalls = stats.toolCalls
           inputTokens = stats.inputTokens
@@ -154,11 +207,13 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
       }
 
       const hidden = join(task.dir, 'hidden')
-      if (existsSync(hidden)) cpSync(hidden, workspace, { recursive: true })
+      if (example) writeCases(workspace, 'verify.mjs', [example.example, ...example.hidden])
+      else if (existsSync(hidden)) cpSync(hidden, workspace, { recursive: true })
       const test = await runTest(task.config.test, workspace)
       const passed = test.code === 0 && !test.timedOut && error === undefined &&
         (options.dryRun || reason === 'completed')
       const result: EvalResult = {
+        ...counters,
         ...(taskProgress ? { taskProgress, falseCompletion: taskProgress.status === 'passed' && !passed } : {}),
         id: task.config.id,
         title: task.config.title,
@@ -181,9 +236,11 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
     if (options.out !== undefined) {
       const out = resolve(options.out)
       mkdirSync(dirname(out), { recursive: true })
+      const selectedModel = runtime?.ctx.get('agentDefaultModel').get()
       writeFileSync(out, JSON.stringify({
+        suite: suiteFingerprint(selected),
         startedAt: runId,
-        model: options.model ?? 'settings-default',
+        model: options.dryRun ? 'reference' : selectedModel ? selectedModel.provider + '/' + selectedModel.model : options.model ?? 'unknown',
         dryRun: options.dryRun,
         results,
       }, null, 2))
@@ -206,6 +263,7 @@ async function runAgent(
   task: EvalTask,
   workspace: string,
   options: EvalOptions,
+  counters: { cachedInput: number; missingUsage: number; missingCache: number; requests: number; checkFailures: string[] },
 ): Promise<{ reason: string; error?: string; toolCalls: number; inputTokens: number; outputTokens: number; taskProgress?: EvalResult['taskProgress'] }> {
   runtime.ctx.get('workspaceTrust').setTrusted(workspace, true)
   const created = await runtime.sessions.create({
@@ -231,6 +289,10 @@ async function runAgent(
       process.stderr.write(event.data.chunk.text)
     }
     if (event.type === 'assistant/message') {
+      counters.requests++
+      if (!event.data.usage) counters.missingUsage++
+      else if (event.data.usage.cacheRead === undefined) counters.missingCache++
+      else counters.cachedInput += event.data.usage.cacheRead
       inputTokens += event.data.usage?.input ?? 0
       outputTokens += event.data.usage?.output ?? 0
     }
@@ -253,6 +315,7 @@ async function runAgent(
       return { reason, toolCalls, inputTokens, outputTokens, error: `模型运行超过 ${Math.round(timeoutMs / 1000)}s` }
     }
     const progress = deriveTaskProgress(runtime.sessions.sessionServiceFor(created.session_id).events())
+    if (progress) counters.checkFailures.push(...progress.reasons, ...progress.warnings)
     return {
       reason, toolCalls, inputTokens, outputTokens,
       ...(progress ? { taskProgress: { status: progress.status, repairs: progress.repairs } } : {}),
@@ -358,6 +421,23 @@ function loadTasks(dir: string): EvalTask[] {
         ...(typeof parsed.agentTimeoutMs === 'number' ? { agentTimeoutMs: parsed.agentTimeoutMs } : {}),
       },
     })
+  }
+  const suite = join(root, 'functions.json')
+  if (existsSync(suite)) {
+    for (const item of JSON.parse(readFileSync(suite, 'utf8')) as FunctionCase[]) {
+      if (!/^[a-z0-9-]+$/.test(item.id) || !item.hidden?.length || tasks.some(t => t.config.id === item.id)) {
+        throw new Error('函数评测定义无效或重复：' + item.id)
+      }
+      tasks.push({
+        dir: root, exampleCase: item,
+        config: {
+          id: item.id, title: item.title,
+          prompt: '修改 solution.mjs，实现导出函数 solve。' + item.goal +
+            '。不改变输入参数，不添加依赖，不修改测试。运行 node --test public.test.mjs。',
+          test: { command: 'node', args: ['verify.mjs'], timeoutMs: 10000 },
+        },
+      })
+    }
   }
   if (tasks.length === 0) throw new Error(`任务目录里没有 task.json：${root}`)
   return tasks

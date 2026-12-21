@@ -72,12 +72,15 @@ export function rebuildIndex(opts: RebuildOptions): RebuildReport {
   // 那条说的是**派生数据**可丢，而 title 是用户输入、不是派生物。
   const userMeta = opts.sessionId === undefined ? readUserMetadata(opts.home) : readUserMetadata(opts.home, opts.sessionId)
 
-  closeIndexDb(opts.home)
-  dropIndexDb(opts.home)
-  createEmptyIndexDb(opts.home)
+  if (opts.sessionId === undefined && wantedWorkspace === null) {
+    closeIndexDb(opts.home)
+    dropIndexDb(opts.home)
+    createEmptyIndexDb(opts.home)
+  }
   const db = openIndexDb({ home: opts.home })
 
   const skipped: SkippedSession[] = []
+  const parents = new Map<string, string>()
   let scanned = 0
   let rebuilt = 0
   let filteredOut = 0
@@ -96,7 +99,8 @@ export function rebuildIndex(opts: RebuildOptions): RebuildReport {
         db,
         projectSession({
           sessionId: entry.sessionId,
-          header: log.header,
+          // 文件遍历顺序不保证父会话先落库。等有效会话全部写入后再恢复关联。
+          header: { ...log.header, parentSession: null },
           events: log.events,
           spans,
           revision: computeRevision(entry.file).revision,
@@ -105,6 +109,7 @@ export function rebuildIndex(opts: RebuildOptions): RebuildReport {
           ...(saved?.title === undefined || saved.title === '' ? {} : { title: saved.title }),
         }),
       )
+      if (log.header.parentSession) parents.set(entry.sessionId, log.header.parentSession)
       rebuilt += 1
     } catch (err) {
       const { code, message } = describeError(err)
@@ -114,7 +119,9 @@ export function rebuildIndex(opts: RebuildOptions): RebuildReport {
 
   // 回填软删/归档标记（也不在 JSONL 里）。只回填"仍然存在的会话"——被删掉的条目不该复活。
   const restoreMeta = db.prepare('UPDATE sessions SET deleted_at = ?, archived_at = ? WHERE session_id = ?')
+  const restoreParent = db.prepare('UPDATE sessions SET parent_session = (SELECT session_id FROM sessions WHERE session_id = ?) WHERE session_id = ?')
   const backfill = db.transaction((entries: readonly (readonly [string, { deletedAt: number | null; archivedAt: number | null }])[]) => {
+    for (const [child, parent] of parents) restoreParent.run(parent, child)
     for (const [sessionId, meta] of entries) {
       if (meta.deletedAt !== null || meta.archivedAt !== null) {
         restoreMeta.run(meta.deletedAt, meta.archivedAt, sessionId)

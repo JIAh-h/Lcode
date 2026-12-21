@@ -420,6 +420,23 @@ describe('T3.4 工具与变更投影', () => {
 })
 
 describe('T3.6 index rebuild', () => {
+  it('子会话先扫描也能恢复关联，父日志缺失时保留分支，局部重建不清空其他会话', async () => {
+    const store = createJsonlPersistence({ home, batchMs: 5 })
+    for (const [id, parentSession] of [['A', 'Z'], ['B', 'removed'], ['Z', '']] as const) {
+      await store.open(id as never, parentSession ? { parentSession } : undefined)
+      await store.append(id as never, [f('turn/start', 0, { turn: 1 })] as unknown as SessionEvent[])
+    }
+    await store.closeAll()
+    expect(rebuildIndex({ home })).toMatchObject({ rebuilt: 3, skipped: [] })
+    const rows = () => openIndexDb({ home }).prepare('SELECT session_id, parent_session FROM sessions ORDER BY session_id').all()
+    const expected = [
+      { session_id: 'A', parent_session: 'Z' }, { session_id: 'B', parent_session: null }, { session_id: 'Z', parent_session: null },
+    ]
+    expect(rows()).toEqual(expected)
+    expect(rebuildIndex({ home, sessionId: 'A' })).toMatchObject({ rebuilt: 1, skipped: [] })
+    expect(rows()).toEqual(expected)
+  })
+
   it('删库重建后查询结果与重建前**逐行一致**（阶段 3 的出口判据）', async () => {
     const writer = new SessionIndexWriter({ home, retryBaseMs: 1 })
     const store = createJsonlPersistence({ home, sink: writer, batchMs: 5 })

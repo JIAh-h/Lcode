@@ -107,6 +107,13 @@ export async function runTaskCommand(argv: readonly string[]): Promise<number> {
             return 2
           }
           process.stderr.write(`\n任务验收：${progress.status}\n`)
+          for (const [i, check] of progress.checks.entries()) {
+            const detail = check.kind === 'commandSucceeded' ? check.command : check.path
+            process.stderr.write(`- [${progress.results?.[i]?.status ?? 'unverified'}] ${check.kind} ${detail}\n`)
+          }
+          if (progress.changedPaths.length) process.stderr.write('变更文件 ' + progress.changedPaths.join(', ') + '\n')
+          const usage = progress.usage
+          if (usage) process.stderr.write(`耗时 ${usage.elapsedMs} ms · ${usage.tokens} tokens${usage.incomplete ? '（用量不完整）' : ''}${usage.cost === undefined ? '' : ' · 预估费用 ' + usage.cost.toFixed(4)}\n`)
           for (const reason of progress.reasons) process.stderr.write(`- ${reason}\n`)
           for (const warning of progress.warnings) process.stderr.write(`警告：${warning}\n`)
           return progress.status === 'passed' ? 0 : 2

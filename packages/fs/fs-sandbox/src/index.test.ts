@@ -17,8 +17,10 @@ let fs: ReturnType<typeof createSandboxedFs> | undefined
 afterEach(async () => {
   await fs?.dispose()
   fs = undefined
-  if (workspace !== '') rmSync(workspace, { recursive: true, force: true })
-  if (outside !== '') rmSync(outside, { recursive: true, force: true })
+  // Windows 进程退出后可能短暂持有 cwd 句柄，仍被占用时让清理明确失败。
+  const cleanup = { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }
+  if (workspace !== '') rmSync(workspace, cleanup)
+  if (outside !== '') rmSync(outside, cleanup)
   workspace = ''
   outside = ''
 })

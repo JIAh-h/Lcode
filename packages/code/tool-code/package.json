@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tool-code",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Code Mode consumer：把运行器 binding 回流到既有工具执行流水线",
   "type": "module",
   "private": true,
