@@ -53,12 +53,17 @@ export async function* streamWithRetry(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     signal.throwIfAborted()
     delayMs = Math.max(delayMs, (rateLimits.get(adapter) ?? 0) - Date.now())
+    let notified = false
     while (delayMs > 0) {
       if (delayMs > remaining) throw new LcodeErrorImpl({
         code: ERROR_CODES.EL_RATE_LIMITED, message: 'Provider cooldown exceeds retry budget',
         userMessage: '模型服务仍在限流，稍后可继续。', retryable: true,
       })
-      notice({ attempt, maxAttempts, delayMs, code })
+      // 定时器提前唤醒或共享限流窗口延长时，补等仍属于同一次请求尝试。
+      if (!notified) {
+        notice({ attempt, maxAttempts, delayMs, code })
+        notified = true
+      }
       await wait(delayMs, signal)
       remaining -= delayMs
       // 其它 Worker 可能延长了同一供应商的限流窗口。

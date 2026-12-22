@@ -49,6 +49,26 @@ describe('模型传输重试', () => {
     expect(notice.mock.calls.map(([item]) => item.attempt)).toEqual([2, 1])
   })
 
+  it('限流计时器提前唤醒时补足等待，同一次请求尝试只通知一次', async () => {
+    vi.useFakeTimers()
+    let count = 0
+    const adapter = mockStream(async function* () {
+      if (++count === 1) throw temporary()
+      yield { type: 'text-delta', text: 'ok' }
+    })
+    const notice = vi.fn()
+    const result = streamWithRetry(adapter, call, new AbortController().signal, notice).next()
+    await vi.advanceTimersByTimeAsync(0)
+    // 模拟定时器到期时，系统时钟距限流截止时间仍差 1 ms。
+    vi.setSystemTime(Date.now() - 1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(count).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await result).value).toEqual({ type: 'text-delta', text: 'ok' })
+    expect(count).toBe(2)
+    expect(notice.mock.calls.map(([event]) => event.attempt)).toEqual([2])
+  })
+
   it('达到尝试上限后保留原始错误', async () => {
     vi.useFakeTimers()
     const error = temporary()
