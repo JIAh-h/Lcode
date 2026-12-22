@@ -20,6 +20,7 @@ export const STUDIO_GRANTS = ['storage', 'usage', 'media', 'notify', 'model'] as
 /** SDK 2 仅执行受限脚本，所有视图均由宿主渲染。 */
 export interface StudioContribution {
   readonly sdk: 2
+  readonly actions?: readonly { name: string; description: string; mode: 'query' | 'check' }[]
   readonly slots: readonly (typeof STUDIO_SLOTS[number])[]
   readonly grants: readonly (typeof STUDIO_GRANTS[number])[]
 }
@@ -251,16 +252,29 @@ function optionalContributes(value: unknown): PluginContributes {
   if ("studio" in value) {
     rejectUnknown(value, ["studio"])
     const studio = requiredRecord(value, "studio")
-    rejectUnknown(studio, ["sdk", "slots", "grants"])
+    rejectUnknown(studio, ["sdk", "slots", "grants", "actions"])
     if (studio.sdk !== 2) throw manifestInvalid("不支持的插件 SDK")
     const slots = optionalStringArray(studio, "slots") ?? []
     const grants = optionalStringArray(studio, "grants") ?? []
-    if (!slots.length || slots.some(v => !STUDIO_SLOTS.some(k => k === v)) ||
+    const actions = studio.actions ?? []
+    if (!Array.isArray(actions) || actions.length > 8) throw manifestInvalid("actions 须为最多 8 项的数组")
+    const seen = new Set<string>()
+    for (const item of actions) {
+      if (!isRecord(item)) throw manifestInvalid("动作须为对象")
+      rejectUnknown(item, ["name", "description", "mode"])
+      const name = requiredString(item, 'name')
+      if (!/^[a-zA-Z][\w.-]{0,63}$/.test(name) || seen.has(name) ||
+          requiredString(item, 'description').length > 160 || (item.mode !== 'query' && item.mode !== 'check')) {
+        throw manifestInvalid("动作标识、描述或模式无效，名称不可重复")
+      }
+      seen.add(name)
+    }
+    if ((!slots.length && !actions.length) || slots.some(v => !STUDIO_SLOTS.some(k => k === v)) ||
         grants.some(v => !STUDIO_GRANTS.some(k => k === v)) ||
         new Set(slots).size !== slots.length || new Set(grants).size !== grants.length) {
       throw manifestInvalid("不支持或重复的 SDK 2 插槽或权限")
     }
-    return { studio: { sdk: 2, slots, grants } as StudioContribution }
+    return { studio: { sdk: 2, slots, grants, ...(actions.length ? { actions } : {}) } as StudioContribution }
   }
   rejectUnknown(value, ["tools", "services", "promptSections", "client", "routes"]);
   const tools = optionalStringArray(value, "tools");

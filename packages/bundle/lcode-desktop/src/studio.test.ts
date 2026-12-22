@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ReplayLlmAdapter } from '@lcode/llm-replay'
+import { createApprovalService } from '@lcode/approval'
 import { normalizePath } from '@lcode/util'
 import { createAgentRuntime, type AgentRuntime } from './agent-runtime.ts'
 import { studioEffect } from './studio-services.ts'
@@ -15,10 +16,13 @@ let home: string
 let rt: AgentRuntime
 const ref = { id: 'demo.wallpaper', version: '1.0.0' }
 const approve = vi.fn(async () => true)
+const allowAction = vi.fn(async (): Promise<'allowed-once' | 'rejected'> => 'allowed-once')
 beforeEach(async () => {
   home = normalizePath(await mkdtemp(join(tmpdir(), 'lcode-studio-')))
   approve.mockReset().mockResolvedValue(true)
+  allowAction.mockReset().mockResolvedValue('allowed-once')
   rt = await createAgentRuntime({
+    approval: createApprovalService({ channel: { ask: allowAction } }),
     home, builtinSkillsDir: join(templates, '../..'), confirmPlugin: approve,
     web: { fetch: async () => { throw Error('测试中禁止外部请求') }, search: async () => { throw Error('测试中禁止外部搜索') } },
   })
@@ -41,11 +45,69 @@ async function draft(version: string, entry?: string, studio?: object, permissio
 }
 
 describe('创造模式 SDK 2', () => {
+  async function conversation() {
+    const { session_id } = await rt.sessions.create({ cwd: home })
+    await rt.ctx.get('permissionPresets').set('完全访问')
+    let id = 0
+    return (name: string, args: object = {}) => rt.ctx.get('tools').execute({
+      name, arguments: JSON.stringify(args), callId: 'call' + ++id,
+    }, { signal: new AbortController().signal, scope: { sessionId: session_id, agentId: session_id } })
+  }
+
+  it('只查到当前版本显式公开的动作，停用后旧调用失效', async () => {
+    const invoke = await conversation()
+    const usage = await rt.plugins.installLocal(join(templates, 'studio-usage'))
+    await rt.plugins.activate(usage)
+    await rt.plugins.activate(await rt.plugins.installLocal(join(templates, 'studio-wallpaper')))
+    const args = { id: usage.id, version: usage.version, name: 'summary' }
+    expect((await invoke('plugin_search')).value).toEqual([expect.objectContaining(args)])
+    expect((await invoke('plugin_query', { ...args, name: 'notify' })).ok).toBe(false)
+    expect((await invoke('plugin_query', { ...args, version: '9.0.0' })).ok).toBe(false)
+    expect((await invoke('plugin_query', args)).value).toMatchObject({ text: expect.stringContaining('暂无会话用量') })
+    await rt.plugins.deactivate(usage)
+    expect((await invoke('plugin_search')).value).toEqual([])
+    expect((await invoke('plugin_query', args)).ok).toBe(false)
+  })
+
+  it('无界面动作能接受输入，纯查询不能借用已声明的项目能力', async () => {
+    const invoke = await conversation()
+    const actions = [{ name: 'echo', description: '回显', mode: 'query' }]
+    const source = 'function* action(ctx){if(ctx.input === "run")yield {op:"check",value:"node --test"};return ctx.input}'
+    const plugin = await draft('1.0.0', source, { sdk: 2, actions }, { spawn: { allow: ['node --test'] } })
+    await rt.plugins.activate(plugin)
+    const shell = vi.spyOn(rt.ctx.get('shell'), 'run')
+    expect((await invoke('plugin_query', { ...ref, name: 'echo', input: 'hello' })).value).toMatchObject({ text: 'hello' })
+    expect((await invoke('plugin_query', { ...ref, name: 'echo', input: 'run' })).ok).toBe(false)
+    expect(shell).not.toHaveBeenCalled()
+    await expect(draft('1.1.0', source, { sdk: 2, actions: [...actions, ...actions] })).rejects.toThrow()
+  })
+
+  it('项目动作拒绝时不运行，宿主单独记录命令与退出码，换权限后不能复用授权', async () => {
+    const invoke = await conversation()
+    const plugin = await rt.plugins.installLocal(join(templates, 'studio-checks'))
+    await rt.plugins.activate(plugin)
+    const run = () => invoke('plugin_call', { id: plugin.id, version: plugin.version, name: 'run' })
+    const shell = vi.spyOn(rt.ctx.get('shell'), 'run').mockResolvedValue({
+      kind: 'foreground', exitCode: 1, stdout: 'pass', stderr: 'test error', aborted: false, timedOut: false,
+      signal: null, timeoutMs: 90000, sandbox: { enforced: true },
+    })
+    expect((await run()).ok).toBe(false)
+    rt.ctx.get('workspaceTrust').setTrusted(home, true)
+    allowAction.mockResolvedValueOnce('allowed-once').mockResolvedValueOnce('rejected')
+    expect((await run()).ok).toBe(false)
+    expect(shell).not.toHaveBeenCalled()
+    const result = await run()
+    expect(result.meta).toMatchObject({ pluginChecks: [{ command: 'node --test', exitCode: 1, root: home }] })
+    await rt.ctx.get('permissionPresets').set('只读')
+    expect((await run()).ok).toBe(false)
+    expect(shell).toHaveBeenCalledOnce()
+  })
+
   it.each(['wallpaper', 'checks', 'usage'])('独立临时安装与行为验证 %s', async name => {
     const result = await verifyPluginInSandbox({ path: join(templates, 'studio-' + name), realHome: home })
     expect(result.activationError).toBeUndefined()
     expect(result.views).toContain('settings.section')
-    if (name === 'checks') expect(result.simulatedActions).toContain('conversation.top/run')
+    if (name === 'checks') expect(result.simulatedActions).toEqual(expect.arrayContaining(['conversation.top/run', 'agent/run']))
     expect(rt.plugins.list()).toEqual([])
   })
 
@@ -67,7 +129,7 @@ describe('创造模式 SDK 2', () => {
     })
     expect(catalog).not.toHaveProperty('template')
     expect(await invoke('plugin_inspect', { example: 'checks' })).toMatchObject({ template: { 'index.js': expect.stringContaining('function* action') } })
-    expect(await invoke('plugin_verify', { path: 'studio-checks' })).toMatchObject({ passed: true, simulatedActions: ['conversation.top/run'] })
+    expect(await invoke('plugin_verify', { path: 'studio-checks' })).toMatchObject({ passed: true, simulatedActions: ['conversation.top/run', 'agent/run'] })
     approve.mockResolvedValueOnce(false)
     expect(await invoke('plugin_install', { path: 'studio-checks' })).toMatchObject({ enabled: false })
     expect(rt.plugins.studio.list()).toHaveLength(0)

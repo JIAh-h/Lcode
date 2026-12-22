@@ -953,9 +953,12 @@ describe('A. 装配的接线正确性', () => {
       'grep',
       'inject_worker',
       'list_workers',
-      // 造插件：装进真实环境 / 在一次性环境里验证（docs/30 §6）
+      // 查询和调用显式声明的插件动作，以及插件创作工具。
+      'plugin_call',
       'plugin_inspect',
       'plugin_install',
+      'plugin_query',
+      'plugin_search',
       'plugin_verify',
       'read',
       'remember',

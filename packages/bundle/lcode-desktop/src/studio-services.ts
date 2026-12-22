@@ -8,6 +8,9 @@ import { listSessionFiles, loadLog } from '@lcode/session-persistence-jsonl'
 import type { SessionEvent } from '@lcode/session'
 import type { StudioEffect, UsageRow } from '@lcode/plugin-host'
 import type { AgentRuntime } from './agent-runtime.ts'
+import type { ApprovalService } from '@lcode/approval'
+import type { StudioHost } from '@lcode/plugin-host'
+import { studioTools } from '@lcode/tool-plugin'
 
 // 只复用当日未变更文件的汇总，日志仍是唯一数据源。文件被移动、删除或跨日后淘汰。
 const dailyRows = new Map<string, { stamp: string; rows: UsageRow[] }>()
@@ -63,8 +66,56 @@ export interface StudioApproval {
   notify(text: string): void
 }
 
-/** 桌面按钮只向用户申请当前这一项操作。执行参数来自已校验的插件请求。 */
-export async function studioEffect(rt: AgentRuntime, sessionId: string, effect: Exclude<StudioEffect, { op: 'save' }>,
+type StudioRuntime = Pick<AgentRuntime, 'ctx' | 'sessions'>
+
+export function registerStudioTools(rt: StudioRuntime, host: StudioHost, home: string, approval?: ApprovalService) {
+  const tools = studioTools({
+    list: () => host.actions(),
+    async run(request) {
+      const { id, version, name, sessionId, mode, input, signal, callId } = request
+      const session = rt.sessions.sessionServiceFor(sessionId)
+      const root = rt.sessions.workspaceOf(sessionId)
+      const assertAllowed = () => {
+        signal.throwIfAborted()
+        if (rt.ctx.get('sessionRoles').roleOf(sessionId) !== 'normal') throw Error('仅普通会话可使用插件动作')
+        if (mode === 'check' && (!root || rt.sessions.workspaceOf(sessionId) !== root ||
+          !rt.ctx.get('workspaceTrust').isTrusted(root) || rt.ctx.get('planMode').isActive(sessionId) ||
+          rt.ctx.get('permissionPresets').get() === '只读')) throw Error('项目检查需要可信工作区及执行权限')
+      }
+      assertAllowed()
+      const ask = async (summary: string, abort: AbortSignal) => {
+        const decision = await approval?.ask({
+          callId, action: { tool: mode === 'query' ? 'plugin_query' : 'plugin_call', summary: `${id}@${version} · ${name}\n${summary}` },
+          basis: { source: 'guard', reason: '插件动作逐次授权，返回内容将交给当前模型' }, impact: {},
+        }, { session, signal: abort })
+        assertAllowed()
+        if (decision !== 'allowed-once') throw Error('插件操作未获授权')
+      }
+      const usage = host.list().find(p => p.id === id && p.version === version)?.grants.includes('usage')
+      await ask('运行插件并将结果交给模型' + (usage ? '，包含本机今日各模型用量汇总' : '') + (input ? '\n输入：' + input : ''), signal)
+      const checks: { command: string; exitCode: number; root: string }[] = []
+      const text = await host.invoke({ id, version }, mode, name, input, usage ? dailyUsage(home) : [], async (effect, abort) => {
+        assertAllowed()
+        if (effect.op !== 'check' && effect.op !== 'read') throw Error('不支持的项目操作')
+        const result = await studioEffect(rt, sessionId, effect, abort, {
+          approve: async (op, target) => { await ask(op + ' · ' + target, abort); return true },
+          notify: () => { throw Error('不支持通知') },
+        })
+        assertAllowed()
+        if (effect.op === 'check' && root && typeof result === 'object' && 'exitCode' in result && typeof result.exitCode === 'number') {
+          checks.push({ command: effect.value, exitCode: result.exitCode, root })
+        }
+        return result
+      }, signal)
+      return { text, checks }
+    },
+  })
+  const unregister = tools.map(tool => rt.ctx.get('tools').register(tool))
+  return () => { for (const stop of unregister) stop() }
+}
+
+/** 桌面按钮和对话动作复用逐项授权与真实执行。 */
+export async function studioEffect(rt: StudioRuntime, sessionId: string, effect: Exclude<StudioEffect, { op: 'save' }>,
   signal: AbortSignal, ui: StudioApproval) {
   const { op, value } = effect
   const ctx = rt.ctx

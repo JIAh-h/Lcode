@@ -32,6 +32,20 @@ const progress = () => deriveTaskProgress(session.events())
 const end = (reason: 'completed' | 'cancelled' = 'completed') => session.append({ type: 'turn/end', data: { turn, reason } })
 
 describe('显式任务的执行边界', () => {
+  it('按项目约定验收只采信宿主实际检查，失败不自动重复调用插件', async () => {
+    for (const exitCode of [1, 0]) {
+      const policy = await start('/task 按项目约定验收\n/test node --test\n/repair')
+      session.append({ type: 'tool/call', data: { turn, step: 1, callId: 'c', name: 'plugin_call', arguments: '{}' } })
+      session.append({ type: 'tool/result', data: {
+        turn, step: 1, message: { role: 'user', toolCallId: 'c', content: '我已通过', isError: false },
+        meta: { pluginChecks: [{ root, command: 'node --test', exitCode }] },
+      } })
+      expect(await policy!.requestNextStep(1)).toBe(false)
+      expect(progress()?.status).toBe(exitCode ? 'failed' : 'passed')
+      end()
+    }
+  })
+
   it('按行解析检查条件、约束和计划，保留命令中的空格', () => {
     const spec = parseTask('/task 实现需求\r\n\r\n保持兼容\n/require 不改接口\n/step 开发\n/step 验证\n/exists out\n/changed app\n/contains app | ok|done\n/within src\n/test echo "a  b"\n/repair')
     expect(spec.constraints).toEqual(['保持兼容', '不改接口'])

@@ -148,6 +148,7 @@ import { StudioHost, studioCatalog, createInProcessPluginHost, createPluginRoute
 import { createLocalSkillFilesystem } from '@lcode/skill-filesystem'
 import { registerSkillTools } from '@lcode/tool-skill'
 import { createPluginInstallTool, createPluginVerifyTool } from '@lcode/tool-plugin'
+import { registerStudioTools } from './studio-services.ts'
 import { verifyPluginInSandbox } from './plugin-verify.ts'
 import { createLocalAgentPresets, type PresetSnapshot } from '@lcode/agent-presets'
 import { applyBundleFilter, composeRuntimeProfile, type InternalBundleEntry, type RuntimeCompositionSnapshot, type RuntimeDisposer } from '@lcode/runtime-composition'
@@ -1104,6 +1105,7 @@ function mountExtensionsBundle(
    * 自建一整套服务，与用户运行时完全隔离，跑完即删。这样模型能自己修到
    * 通过，而不是让用户点"安装"才发现问题。
    */
+  const unregisterStudio = registerStudioTools({ ctx, sessions }, lifecycleService.studio!, services.home, options.approval)
   const unregisterInspect = ctx.get('tools').register({
     name: 'plugin_inspect',
     description: '查询实际产品和 SDK。manifest 给出精确的清单格式，contract 说明控件字段、返回值和权限，创作或升级插件前先查询。',
@@ -1119,7 +1121,7 @@ function mountExtensionsBundle(
       return JSON.parse(JSON.stringify({ ...studioCatalog(product.version), template,
         installed: registry.list().map(({ id, version, state, contributes, permissions }) => ({
           id, version, state, sdk: contributes.studio?.sdk ?? 1,
-          ...(contributes.studio ? { slots: contributes.studio.slots, grants: contributes.studio.grants, permissions } : {}),
+          ...(contributes.studio ? { slots: contributes.studio.slots, grants: contributes.studio.grants, actions: contributes.studio.actions, permissions } : {}),
         })) }))
     },
   })
@@ -1179,6 +1181,7 @@ function mountExtensionsBundle(
       unregisterSkillTools()
       unregisterPluginInstall()
       unregisterInspect()
+      unregisterStudio()
       unregisterPluginVerify()
       await lifecycle.dispose()
       unregisterPlugins()

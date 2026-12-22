@@ -79,7 +79,7 @@ if (!process.versions.electron) {
     const wall = '[data-plugin="demo.wallpaper"]'
     const fee = '[data-plugin="demo.usage"]'
     const check = '[data-plugin="demo.checks"]'
-    const ref = id => ({ id: 'demo.' + id, version: '1.0.0' })
+    const ref = id => ({ id: 'demo.' + id, version: require(join(templates, 'studio-' + id, 'lcode.json')).version })
     await until('!!window.lcode?.studio && !!document.querySelector(".shell")')
     if (stage === 'first') {
       for (const id of ['wallpaper', 'usage', 'checks']) {
@@ -92,7 +92,7 @@ if (!process.versions.electron) {
       await until('!!document.querySelector(".settings-group button")')
       await js('Array.from(document.querySelectorAll(".settings-group button")).find(b => b.innerText.trim() === "插件").click()')
       for (const id of ['wallpaper', 'usage', 'checks']) {
-        const prefix = '[data-extension="demo.' + id + '@1.0.0"] '
+        const prefix = '[data-extension="demo.' + id + '@' + ref(id).version + '"] '
         await click(prefix + '[aria-label="预览插件"]')
         await until(select(prefix + '.studio-preview [data-slot="settings.section"]') + ' != null')
         assert.equal(await js(select(prefix + '.studio-preview :is(button,input,select):enabled') + ' === null'), true)
@@ -206,7 +206,7 @@ if (!process.versions.electron) {
       assert.equal((await api('studio.request', { op: 'list' })).length, 0)
       for (const id of ['wallpaper', 'checks', 'usage']) {
         await api('plugins.uninstall', ref(id))
-        assert.equal(fs.existsSync(join(root, 'home', 'plugin-data', ref(id).id, '1.0.0.json')), false)
+        assert.equal(fs.existsSync(join(root, 'home', 'plugin-data', ref(id).id, ref(id).version + '.json')), false)
       }
       assert.equal(fs.existsSync(imagePath), true)
       console.log('重启后状态持久化、插件停用与卸载通过')

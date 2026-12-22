@@ -1,6 +1,6 @@
 import { isTaskCheckCommand } from '@lcode/session'
 import type { SessionEvent, TaskSpec } from '@lcode/session'
-import { parseRecord } from './evidence.ts'
+import { parseRecord, pluginChecks } from './evidence.ts'
 
 const restriction = /只读(?:分析|查看|模式|操作|探索|[，,。！!\s]|$)|只(?:需|要)?(?:分析|解释|讨论|给(?:出)?建议|查看|看一下)|(?:不要|别|禁止|不允许|先不)(?:直接|实际|动手)?(?:修改|改动|改|动|写入|写|执行|运行|操作|实现)(?:任何|项目|本地|源|代码|文件|命令|操作|程序|[，,。！!\s]|$)|\bread[- ]only\b|\b(?:do not|don't|no) (?:edit|modify|change|run|write)/i
 const question = /是否|应不应该|要不要|需不需要|建议|怎么(?:做|改|修|实现)|如何|为什么|解释一下|给我讲讲|讲解一下|^(?:请问|分析|帮我(?:看看|看一下|分析|排查)|how |why |should |what )/i
@@ -61,9 +61,15 @@ export function isTestCall(raw: string) {
   return isTaskCheckCommand(command) && !/^(?:pnpm|npm|yarn) (?:run )?(?:build|check|lint|typecheck)\b/.test(command)
 }
 
-export function observedTests(events: readonly SessionEvent[]) {
+export function observedTests(events: readonly SessionEvent[], root?: string) {
   const commands = new Set<string>()
+  const plugins = new Set<string>()
   for (const event of events) {
+    if (event.type === 'tool/call' && event.data.name === 'plugin_call') plugins.add(event.data.callId)
+    if (event.type === 'tool/result' && (!event.surfaceOp || event.surfaceOp === 'append') &&
+        plugins.delete(event.data.message.toolCallId) && !event.data.message.isError && !event.data.error) {
+      for (const item of pluginChecks(event.data.meta, root)) commands.add(item.command)
+    }
     if (event.type === 'todo/write' && event.data.tests) {
       for (const cmd of event.data.tests) if (isTaskCheckCommand(cmd)) commands.add(cmd)
     }

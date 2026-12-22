@@ -87,6 +87,12 @@ export async function verifyPluginInSandbox(input: {
             simulatedActions.push(slot + '/' + n.action)
           }
         }
+        for (const action of studio.actions ?? []) {
+          await host.invoke(installed, action.mode, action.name, '', exampleUsage,
+            async effect => effect.op === 'check' ? { exitCode: 0, stdout: 'fixture', stderr: '' } : 'fixture',
+            new AbortController().signal)
+          simulatedActions.push('agent/' + action.name)
+        }
         await runtime.plugins.deactivate(installed)
         if (host.list().length) throw Error('插件停用后仍在运行')
       }

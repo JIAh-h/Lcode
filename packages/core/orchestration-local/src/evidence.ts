@@ -1,6 +1,15 @@
 import { relative, resolve } from 'node:path'
 import { expandHomePath } from '@lcode/util'
 import type { SessionEvent } from '@lcode/session'
+import { isTaskCheckCommand } from '@lcode/session'
+
+/** 只认宿主配对后的工具元数据，插件返回的文本不参与取证。 */
+export function pluginChecks(meta: unknown, root?: string) {
+  const items = (meta as { pluginChecks?: unknown } | undefined)?.pluginChecks
+  if (!root || !Array.isArray(items)) return []
+  return items.filter((item): item is { command: string; exitCode: number } =>
+    item?.root === root && isTaskCheckCommand(item.command) && Number.isInteger(item.exitCode))
+}
 
 /** 仅从传入的原始工具结果取证。回合切换和后续文件变更会使旧测试失效。 */
 export function collectArtifacts(events: readonly SessionEvent[], tests?: ReadonlySet<string>, root?: string) {
@@ -21,8 +30,9 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
       const { name, callId } = event.data
       const args = parseRecord(event.data.arguments)
       calls.set(callId, { name, args })
-      if (!['read', 'glob', 'grep', 'write', 'edit', 'delete', 'todo_write'].includes(name)) scopeUncertain = true
-      if (!['read', 'glob', 'grep', 'write', 'edit', 'shell', 'todo_write'].includes(name) ||
+      if (!['read', 'glob', 'grep', 'write', 'edit', 'delete', 'todo_write', 'plugin_search', 'plugin_query'].includes(name)) scopeUncertain = true
+      if (name === 'plugin_call') commands.clear()
+      else if (!['read', 'glob', 'grep', 'write', 'edit', 'shell', 'todo_write', 'plugin_search', 'plugin_query'].includes(name) ||
           (name === 'shell' && tests && !tests.has(args.command as string))) {
         commands.clear()
         unsafeRetry = true
@@ -37,6 +47,14 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
       calls.delete(message.toolCallId)
       const { name, args } = call
       const failed = error !== undefined || message.isError
+      if (name === 'plugin_call' && !failed) {
+        const verified = pluginChecks(event.data.meta, root)
+        if (!verified.length) unsafeRetry = true
+        for (const item of verified) {
+          commands.set(item.command, item.exitCode === 0 ? 'passed' : 'failed')
+          if (item.exitCode !== 0) failedToolCalls++
+        }
+      }
       if (failed) {
         unsafeRetry = true
         failedToolCalls++

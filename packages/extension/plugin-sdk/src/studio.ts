@@ -17,6 +17,7 @@ export const studioCatalog = (version: string) => ({
   functions: ['render(ctx)', 'function* action(ctx, name)'],
   context: ['config', 'storage', 'today', 'usage', 'slot'],
   contract: {
+    agent: '仅明确提供给模型的动作写入 contributes.studio.actions，最多 8 项，每项 {name,description,mode}。mode 为 query 时只返回文本，不能 yield；check 仅可请求已授权的 read、check、save。可无插槽。使用同一 function* action(ctx,name)，此时 ctx.slot 为 agent，ctx.input 为用户参数文本。按钮不会自动公开。',
     permissions: 'storage、model、notify、media、usage 只放在 contributes.studio.grants 字符串数组，禁止写入 permissions。无外部文件、网络和命令时 permissions 是空对象。配置项由宿主保存，无需 storage。',
     render: 'render(ctx) 同步返回 {nodes:[...]}。每个控件必须有 type 和字符串 label。text/notice 直接用 label 显示内容，stat 另有 value。button 用 action 指定动作名。',
     inputs: '输入控件的 key 为字母开头的标识符，value 为当前值，宿主自动保存到 ctx.config[key]。toggle 用布尔值，input 用字符串，select 用 options 字符串数组和一个选项值，range/number 必须有 min、max，step 可选。',
@@ -57,7 +58,8 @@ export interface StudioView {
   background?: { key: string; opacity: number; blur: number }
 }
 export interface StudioContext {
-  slot: StudioSlot
+  slot: StudioSlot | 'agent'
+  input?: string
   config: StudioValues
   storage: StudioValues
   today: string

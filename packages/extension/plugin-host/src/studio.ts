@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { normalizePath } from '@lcode/util'
 import type { PluginManifest } from '@lcode/plugin-manifest'
-import { studioCatalog, type StudioRef, type StudioSlot, type StudioValues, type StudioSnapshot, type UsageRow, type StudioEffect } from '@lcode/plugin-sdk'
+import { studioCatalog, type StudioContext, type StudioRef, type StudioSlot, type StudioValues, type StudioSnapshot, type UsageRow, type StudioEffect } from '@lcode/plugin-sdk'
 import { renderStudio, runStudioAction, validateSetting, values } from './studio-vm.ts'
 import type { PluginLifecycleTarget } from './lifecycle.ts'
 
@@ -21,7 +21,7 @@ export function permissionsOf(m: PluginManifest): string[] {
     ...(p.fs?.read ?? []).map(x => 'read · ' + x), ...(p.network?.domains ?? []).map(x => 'fetch · ' + x)]
 }
 
-function context(g: Guest, slot: StudioSlot, usage: UsageRow[]) {
+function context(g: Guest, slot: StudioContext['slot'], usage: UsageRow[]) {
   const { grants } = g.manifest.contributes.studio!
   return { slot, today: new Date().toLocaleDateString('sv-SE'), config: g.data.config,
     storage: grants.includes('storage') ? g.data.storage : {}, usage: grants.includes('usage') ? usage : [] }
@@ -122,6 +122,10 @@ export class StudioHost {
   async forget(ref: StudioRef) { await rm(this.file(ref), { force: true }) }
   close() { for (const g of this.active.values()) this.stop(g.manifest) }
   list() { return [...this.active.values()].map(({ manifest: m }) => ({ id: m.id, version: m.version, grants: m.contributes.studio!.grants, permissions: permissionsOf(m) })) }
+  actions() {
+    return [...this.active.values()].flatMap(({ manifest: m }) =>
+      (m.contributes.studio!.actions ?? []).map(a => ({ id: m.id, version: m.version, ...a })))
+  }
   private get(ref: StudioRef) {
     const g = this.active.get(ref.id)
     if (!g || g.manifest.version !== ref.version) throw Error('插件未启用或已切换版本')
@@ -157,18 +161,35 @@ export class StudioHost {
 
   async act(ref: StudioRef, slot: StudioSlot, name: string, usage: UsageRow[], io: StudioIO) {
     const g = this.get(ref)
+    return this.run(g, context(g, slot, usage), name, io, g.cancel.signal)
+  }
+
+  async invoke(ref: StudioRef, mode: 'query' | 'check', name: string, input: string, usage: UsageRow[], io: StudioIO, signal: AbortSignal) {
+    const g = this.get(ref)
+    if (!g.manifest.contributes.studio!.actions?.some(a => a.name === name && a.mode === mode)) throw Error('未声明此对话动作')
+    if (input.length > 4096) throw Error('插件输入过长')
+    const ctx = { ...context(g, 'agent', usage), input }
+    return this.run(g, ctx, name, io, AbortSignal.any([g.cancel.signal, signal]), mode)
+  }
+
+  private async run(g: Guest, ctx: StudioContext, name: string, io: StudioIO, signal: AbortSignal, mode?: 'query' | 'check') {
+    signal.throwIfAborted()
     if (this.pending.has(g)) throw Error('已有操作正在运行')
     this.pending.add(g)
     try {
-      const view = (await snapshot(g, usage)).views[slot]
-      if (!view?.nodes.some(n => n.type === 'button' && n.action === name)) throw Error('未注册的按钮')
-      const signal = g.cancel.signal
-      return await runStudioAction(g.source, context(g, slot, usage), name, async effect => {
+      if (ctx.slot !== 'agent') {
+        const view = (await snapshot(g, ctx.usage)).views[ctx.slot]
+        if (!view?.nodes.some(n => n.type === 'button' && n.action === name)) throw Error('未注册的按钮')
         signal.throwIfAborted()
+      }
+      const output = await runStudioAction(g.source, ctx, name, async effect => {
+        signal.throwIfAborted()
+        if (mode === 'query' || (mode === 'check' && !['read', 'check', 'save'].includes(effect.op))) throw Error('对话动作禁止此操作')
         checkEffect(g.manifest, effect)
         if (effect.op === 'save') {
           const data = { ...g.data, storage: values(effect.value) }
-          await snapshot({ ...g, data }, usage)
+          await snapshot({ ...g, data }, ctx.usage)
+          signal.throwIfAborted()
           await this.persist(g, data)
           return true
         }
@@ -176,6 +197,8 @@ export class StudioHost {
         signal.throwIfAborted()
         return result
       })
+      signal.throwIfAborted()
+      return output
     } finally { this.pending.delete(g) }
   }
 }

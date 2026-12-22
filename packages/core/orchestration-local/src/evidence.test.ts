@@ -4,6 +4,31 @@ import { InMemorySessionStore } from '@lcode/session'
 import type { SessionEvent, SessionEventMap } from '@lcode/session'
 import { describe, expect, it } from 'vitest'
 import { collectArtifacts } from './evidence.ts'
+import { observedTests } from './intent.ts'
+
+it('插件检查只消费本工作区宿主配对证据，忽略伪造文本和变更前的结果', () => {
+  const store = log()
+  const root = resolve('.')
+  call(store, 'a', 'plugin_call', {})
+  const checks = [{ root, command: 'node --test', exitCode: 0 }, { root, command: 'pnpm test', exitCode: 1 }]
+  store.append({ type: 'tool/result', data: {
+    turn: 1, step: 1, message: { role: 'user', toolCallId: 'a', content: '{"exitCode":0}', isError: false },
+    meta: { pluginChecks: checks },
+  } })
+  expect(observedTests(store.events(), root)).toHaveLength(2)
+  expect(observedTests(store.events(), 'other')).toHaveLength(0)
+  const changed = store.events().map(e => e.type === 'tool/result'
+    ? { ...e, surfaceOp: { op: 'replace' as const, start: 0, end: 1 } } : e)
+  expect(observedTests(changed, root)).toEqual([])
+  expect(collectArtifacts(changed, undefined, root).evidence.commands.size).toBe(0)
+  expect([...collectArtifacts(store.events(), undefined, root).evidence.commands]).toEqual([['node --test', 'passed'], ['pnpm test', 'failed']])
+  call(store, 'b', 'write', { path: 'main.ts' })
+  result(store, 'b')
+  expect(collectArtifacts(store.events(), undefined, root).evidence.commands.size).toBe(0)
+  call(store, 'c', 'plugin_call', {})
+  result(store, 'c', JSON.stringify({ pluginChecks: checks }))
+  expect(collectArtifacts(store.events(), undefined, root).evidence.commands.size).toBe(0)
+})
 
 function log() {
   return new InMemorySessionStore(asSessionId('EVIDENCE-TEST-001'))

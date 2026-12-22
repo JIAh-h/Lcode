@@ -1,4 +1,5 @@
 import type { ToolDefinition } from '@lcode/tools'
+export { studioTools } from './actions.ts'
 
 /**
  * 让模型能把**自己刚写的插件**真正装上（docs/30 §6）。

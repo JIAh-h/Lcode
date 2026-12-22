@@ -33,6 +33,7 @@ function render(ctx) {
   return { nodes }
 }
 function* action(ctx, name) {
+  if (name === 'summary') return render({ ...ctx, slot: 'sidebar.bottom' }).nodes.map(n => [n.label, n.value].filter(Boolean).join(' ')).join('\n')
   const result = calculate(ctx)
   if (result.error) return result.error
   if (name === 'notify') yield { op: 'notify', value: '今日已统计 ¥' + result.sum.toFixed(4) + (result.unknown ? '（部分未统计）' : '') }

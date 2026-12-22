@@ -16,6 +16,8 @@ For a reusable workflow made of instructions, create a skill. For an interactive
 
 ## SDK 2 contract
 
+If the current catalog advertises `contract.agent`, publish only actions the user wants to make callable from chat. Add `actions: [{name:"summary", mode:"query", description:"Summarize current usage"}]` inside `contributes.studio`. Actions use the same generator with `ctx.slot === "agent"` and an optional text parameter in `ctx.input`. A query must return text without yielding. A check can request only read, check and save. An action-only plugin can use empty slots. Test with `plugin_verify`, then use `plugin_search` in a fresh chat to confirm discovery. Never claim that a simulated check ran real project commands.
+
 Use `contributes.studio = { sdk: 2, slots: [...], grants: [...] }` alone. The entry runs in a new restricted JS context. Define global functions without imports, exports, timers, Node, DOM, IPC or raw HTML. No `activate` is needed.
 
 ```js

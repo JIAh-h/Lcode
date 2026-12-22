@@ -79,7 +79,7 @@ export function taskPrompt(events: readonly SessionEvent[], progress = deriveTas
     ...(progress.automatic ? ['按用户原意执行，简单修改直接验证。复杂工作先用 todo_write 规划并在 tests 声明预期运行的测试命令，改动后运行项目已有的相关测试。不得自行提交、推送或发布。'] : []),
     '按步骤推进，用 todo_write 更新计划，保留用户原定步骤的文字和顺序。不得绕过权限、扩大修改范围或把未验证的工作说成已完成。',
     '验收条件：' + JSON.stringify(progress.checks),
-    '如有 commandSucceeded，请在最后一次改动后通过 shell 在工作区根目录运行对应前台测试，必须遵守审批和用户限制。',
+    '如有 commandSucceeded，请在最后一次改动后通过 shell 或已启用的项目检查插件在工作区根目录运行对应前台测试，必须遵守审批和用户限制。按项目约定验收时可先用 plugin_search 查找可用动作。',
     ...progress.warnings,
     ...(repair?.type === 'task/repair'
       ? ['上次未通过：' + repair.data.reasons.join('，'), '只修正未通过的部分，核对已有改动，重新验证。不要重复有副作用的外部操作。']
@@ -114,7 +114,7 @@ export function createTaskPolicy(
     const resuming = resumedFrom !== undefined
     const explicit = /^\/(?:task|continue-task)(?:\s|$)/.test(text)
     const mode = intent(text)
-    const denyWrite = ({ name }: { name: string }) => ['read', 'grep', 'glob', 'todo_write'].includes(name)
+    const denyWrite = ({ name }: { name: string }) => ['read', 'grep', 'glob', 'todo_write', 'plugin_search', 'plugin_query'].includes(name)
       ? undefined : '本轮仅允许只读分析，请等待用户明确要求执行。'
     const readOnly = { beforeTool: denyWrite, stopBeforeStep: () => false, requestNextStep: async () => false }
     if (!resuming && !explicit && (mode === 'read' || mode === 'consult')) return readOnly
@@ -214,7 +214,7 @@ export function createTaskPolicy(
         if (!progress) return false
         const taskEvents = taskHistory(log, spec.originTurn)
         const checks = [...spec.checks]
-        for (const item of observedTests(taskEvents)) {
+        for (const item of observedTests(taskEvents, root)) {
           if (!checks.some(c => c.kind === 'commandSucceeded' && c.command === item.command)) checks.push(item)
         }
         const tests = new Set(checks.flatMap(c => c.kind === 'commandSucceeded' ? [c.command] : []))
@@ -263,7 +263,8 @@ export function createTaskPolicy(
           ...(status === 'passed' ? {} : { failure }) })
         const limit = spec.repairLimit ?? (spec.repairOnce ? 1 : 0)
         if ((status !== 'failed' && !(status === 'unverified' && verifyMissing)) || progress.repairs >= limit || progress.warnings.length ||
-            stalled || evidence.unsafeRetry || spec.checks.some(c => c.kind === 'changesWithin')) return false
+            stalled || evidence.unsafeRetry || spec.checks.some(c => c.kind === 'changesWithin') ||
+            taskEvents.some(e => e.type === 'tool/call' && e.data.name === 'plugin_call')) return false
         if (spec.automatic && (!changedPaths.length || (!tests.size && !verifyMissing) || !root || !trusted(root))) return false
         session.append({ type: 'task/repair', data: { turn, step, reasons } })
         return true
