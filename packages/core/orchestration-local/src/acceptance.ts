@@ -36,7 +36,7 @@ export function outside(name: string) {
 type Snapshot = { state: 'missing' | 'unknown' | 'exists' } | { state: 'read'; data: Buffer }
 
 /** 只接受工作区内的常规文件。拒绝链接、设备文件、盘符、父目录和 NTFS 备用数据流。 */
-async function snapshot(root: string, path: string, content: boolean): Promise<Snapshot> {
+export async function snapshot(root: string, path: string, content: boolean): Promise<Snapshot> {
   const name = normalizePath(path)
   if (outside(name)) return { state: 'unknown' }
   try {

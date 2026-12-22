@@ -1,6 +1,6 @@
 {
   "name": "@lcode/code-runtime-subprocess",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "受强制只读沙箱约束的 JavaScript code-runtime provider",
   "type": "module",
   "private": true,

@@ -110,7 +110,7 @@ export interface PluginRouteResponse {
 
 export interface PluginActivationContext extends PluginContextProxy {
   registerRoute(path: string, handler: (request: Readonly<{ method: string; url: string; headers: Readonly<Record<string, string>> }>) => PluginRouteResponse | Promise<PluginRouteResponse>): Promise<void>
-  registerTool(spec: PluginToolSpec, execute: (args: unknown, call: Readonly<{ callId: string }>) => unknown | Promise<unknown>): Promise<void>
+  registerTool(spec: PluginToolSpec, execute: (args: unknown, call: Readonly<{ callId: string; signal?: AbortSignal }>) => unknown | Promise<unknown>): Promise<void>
   registerPromptSection(id: string, content: string, order?: number): Promise<void>
   on(event: string, handler: (payload: unknown) => void | Promise<void>): Promise<void>
 }

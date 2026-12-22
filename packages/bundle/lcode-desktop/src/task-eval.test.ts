@@ -329,6 +329,29 @@ describe('T08 普通会话编程任务离线评测', () => {
     expect(readFileSync(join(workspace, 'port.mjs'), 'utf8')).toBe(source)
   }))
 
+  it('真实重启后拒绝覆盖用户的新内容，重读后局部修复并回放前后测试结果', async () => fixture(async ({ start, shutdown, workspace }) => {
+    const rt = await start([edit('initial', original, incomplete), runTests('before'), say()])
+    const { sessionId } = await startTask(rt, workspace, taskPrompt())
+    await rt.sessions.flush({ session_id: sessionId })
+    await shutdown()
+    const path = join(workspace, 'port.mjs')
+    writeFileSync(path, readFileSync(path, 'utf8') + '\n// 用户保留\n')
+    const reopened = await start([
+      call('overwrite', 'write', { path: 'port.mjs', content: '不能覆盖' }),
+      call('readback', 'read', { path: 'port.mjs' }),
+      edit('partial', incomplete, repaired), runTests('after'), say(),
+    ])
+    await reopened.sessions.resume({ session_id: sessionId })
+    const { agent_id } = await reopened.agents.resume({ session_id: sessionId })
+    const log = await send(reopened, sessionId, agent_id, '/continue-task')
+    expect(log.find(e => e.type === 'tool/result' && e.data.message.toolCallId === 'overwrite')).toMatchObject({
+      data: { message: { isError: true } },
+    })
+    expect(shellExitCodes(log)).toEqual([1, 0])
+    expect(deriveTaskProgress(log)).toMatchObject({ protectedPaths: ['port.mjs'], regressions: [command] })
+    expect(readFileSync(path, 'utf8')).toContain('// 用户保留')
+  }))
+
   it('重启后保留失败状态和目标，手动继续只运行一轮补充任务', async () => fixture(async ({ start, shutdown, workspace }) => {
     const rt = await start([edit('initial', original, incomplete), runTests('before'), say()])
     const started = performance.now()

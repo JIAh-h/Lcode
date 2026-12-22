@@ -1,6 +1,6 @@
 {
   "name": "@lcode/skill",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Lcode 能力层接口：技能（两段式加载，文档 20 §6.1 skill 族，ctx.skills）",
   "type": "module",
   "private": true,

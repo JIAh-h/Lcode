@@ -4,7 +4,7 @@ import { createAgentRuntime, createDesktopModelFeature } from '@lcode/lcode-desk
 import { createApprovalService } from '@lcode/approval'
 import type { ApprovalChannel, ApprovalRequest } from '@lcode/approval'
 import type { SessionEvent, TurnEndReason } from '@lcode/session'
-import { deriveTaskProgress } from '@lcode/session'
+import { deriveDeliverables, deriveTaskProgress } from '@lcode/session'
 import { resolveLcodeHome } from '@lcode/util'
 
 interface ParsedRun {
@@ -14,6 +14,16 @@ interface ParsedRun {
   readonly taskFile?: string | undefined
   /** 显式授予本次目标工作区写入与命令权限；不接受隐式继承。 */
   readonly trustWorkspace: boolean
+}
+
+export function formatDeliverables(task: Parameters<typeof deriveDeliverables>[0]) {
+  const items = deriveDeliverables(task)
+  if (items.length < 2) return ''
+  return items.map(({ text, after, path, status }, i) => {
+    const order = after === undefined ? '' : '（接第 ' + (after + 1) + ' 项）'
+    const detail = path ? '文件变更 ' + path + ' [' + status + ']' : '待独立核实'
+    return '交付项 ' + (i + 1) + order + ' ' + text + ' · ' + detail + '\n'
+  }).join('')
 }
 
 /** 无 GUI 的完整任务入口：复用桌面端同一套 runtime、工具、审批和事件协议。 */
@@ -107,10 +117,13 @@ export async function runTaskCommand(argv: readonly string[]): Promise<number> {
             return 2
           }
           process.stderr.write(`\n任务验收：${progress.status}\n`)
+          process.stderr.write(formatDeliverables(progress))
           for (const [i, check] of progress.checks.entries()) {
             const detail = check.kind === 'commandSucceeded' ? check.command : check.path
             process.stderr.write(`- [${progress.results?.[i]?.status ?? 'unverified'}] ${check.kind} ${detail}\n`)
           }
+          if (progress.protectedPaths?.length) process.stderr.write('续跑保护 ' + progress.protectedPaths.join(', ') + '\n')
+          if (progress.regressions?.length) process.stderr.write('修改前失败，修改后通过 ' + progress.regressions.join(', ') + '\n')
           if (progress.changedPaths.length) process.stderr.write('变更文件 ' + progress.changedPaths.join(', ') + '\n')
           const usage = progress.usage
           if (usage) process.stderr.write(`耗时 ${usage.elapsedMs} ms · ${usage.tokens} tokens${usage.incomplete ? '（用量不完整）' : ''}${usage.cost === undefined ? '' : ' · 预估费用 ' + usage.cost.toFixed(4)}\n`)

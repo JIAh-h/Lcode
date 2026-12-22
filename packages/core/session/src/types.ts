@@ -11,7 +11,10 @@ export interface WorkerAcceptance {
 }
 
 export interface TaskSpec {
+  readonly protectedPaths?: readonly string[]
   readonly deliverables?: readonly string[]
+  /** 与交付项一一对应，分别指向原验收条件和用户要求先完成的交付项（从 0 开始）。 */
+  readonly deliverablePlan?: readonly { readonly check?: number; readonly after?: number }[]
   readonly suggestions?: readonly string[]
   readonly repairLimit?: number
   readonly budget?: {
@@ -30,6 +33,7 @@ export interface TaskSpec {
 }
 
 export interface TaskReview {
+  readonly regressions?: readonly string[]
   readonly failure?: 'approval' | 'budget' | 'unsafe' | 'stalled' | 'missing' | 'failed' | 'review'
   readonly results?: readonly WorkerAcceptance[]
   readonly usage?: { readonly elapsedMs: number; readonly tokens: number; readonly cost?: number; readonly incomplete: boolean }

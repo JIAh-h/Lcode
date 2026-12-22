@@ -4,7 +4,9 @@ import type { SessionEvent, TaskProgress, TaskReview, TodoItem } from './types.t
 /** 从计划与工具事件识别项目检查，仅用于归类和验收，不授予命令执行权限。 */
 export function isTaskCheckCommand(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 1024 &&
-    /^(?:(?:pnpm|npm|yarn) (?:run )?(?:test|typecheck|check|lint|build)|node --test|pytest|python -m pytest|cargo test|go test)(?: [\w./@=-]+)*$/.test(value)
+    (/^(?:(?:pnpm|npm|yarn) (?:run )?(?:test|typecheck|check|lint|build|verify)|node --test|pytest|python -m pytest|cargo test|go test)(?: [\w./@=-]+)*$/.test(value) ||
+     /^node scripts\/(?:check|verify)\.[cm]?js$/.test(value) ||
+     /^(?:pnpm --dir|npm --prefix|yarn --cwd) [a-zA-Z0-9_][\w.-]*(?:\/[a-zA-Z0-9_][\w.-]*)* test$/.test(value))
 }
 
 /** 普通聊天沿用上一份清单，但不跨越显式任务边界。 */
@@ -20,6 +22,17 @@ export function deriveChatTodos(log: readonly SessionEvent[]): readonly TodoItem
     if (event.type === 'todo/write' && !inTask) latest = event.data.todos
   }
   return latest
+}
+
+/** 交付项只引用开始事件中的原检查。后加的测试不能按序号填补无关的独立需求。 */
+export function deriveDeliverables(task: Pick<TaskProgress, 'deliverables' | 'deliverablePlan' | 'checks' | 'results'>) {
+  return (task.deliverables ?? []).map((text, index) => {
+    const { after, check } = task.deliverablePlan?.[index] ?? {}
+    const condition = check === undefined ? undefined : task.checks[check]
+    const path = condition?.kind === 'fileChanged' ? condition.path : undefined
+    const result = check === undefined ? undefined : task.results?.[check]
+    return { text, after, path, status: path && result ? result.status : 'unverified' as const }
+  })
 }
 
 /** 只显示当前回合接手的任务。回退时跟随事件边界，普通聊天不会继承上一项任务。 */
@@ -68,6 +81,9 @@ export function deriveTaskProgress(log: readonly SessionEvent[]): TaskProgress |
   return {
     ...(!review && !interrupted ? { phase } : {}),
     ...(deliverables ? { deliverables } : {}),
+    ...(task.data.protectedPaths?.length ? { protectedPaths: task.data.protectedPaths } : {}),
+    ...(review?.regressions ? { regressions: review.regressions } : {}),
+    ...(task.data.deliverablePlan ? { deliverablePlan: task.data.deliverablePlan } : {}),
     ...(suggestions ? { suggestions } : {}),
     ...(budget ? { budget } : {}),
     ...(repairLimit !== undefined ? { repairLimit } : {}),

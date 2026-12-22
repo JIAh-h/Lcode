@@ -734,6 +734,28 @@ describe('A. 装配的接线正确性', () => {
     expect((await next.agents.resumeTurn({ agent_id })).resumed).toBe(false)
   })
 
+  it('角色和计划模式硬拒绝优先于审批，普通会话仍需询问', async () => {
+    let asks = 0
+    const rt = await makeRuntime([], enforcedSandbox, createApprovalService({
+      channel: { ask: async () => { asks++; return 'rejected' } },
+    }))
+    rt.ctx.get('workspaceTrust').setTrusted(home, true)
+    const tools = rt.ctx.get('tools')
+    const run = (sessionId: string) => tools.execute({
+      name: 'write', callId: sessionId, arguments: JSON.stringify({ path: '../not-allowed.txt', content: '禁止执行' }),
+    }, { signal: new AbortController().signal, scope: { sessionId } })
+    const router = (await rt.sessions.create({ cwd: home })).session_id
+    rt.sessionRoles.setRole(router, 'router')
+    expect(JSON.stringify(await run(router))).toContain('Router')
+    const plan = (await rt.sessions.create({ cwd: home })).session_id
+    rt.ctx.get('planMode').enter(plan)
+    expect(JSON.stringify(await run(plan))).toContain('计划模式')
+    expect(asks).toBe(0)
+    const normal = (await rt.sessions.create({ cwd: home })).session_id
+    expect((await run(normal)).ok).toBe(false)
+    expect(asks).toBe(1)
+  })
+
   it('Router 重启后从日志恢复历史任务，未收尾任务标记中断，不自动派发', async () => {
     const rt = await makeRuntime([])
     const { session_id: routerSessionId } = await rt.sessions.create({ cwd: home })

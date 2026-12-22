@@ -189,6 +189,7 @@ export function createPlanModeService(options: PlanModeOptions): PlanModeService
     payload: { call: ToolCall; scope?: unknown; deny?: string },
     next: () => Promise<unknown>,
   ): Promise<unknown> => {
+    if (payload.deny !== undefined) return next()
     const sessionId = sessionIdOf(payload.scope)
     if (payload.call.name === PLAN_SUBMIT_TOOL_ID && (sessionId === undefined || !modeOf(sessionId))) {
       payload.deny = 'submit_plan 只能在活动计划模式中使用。'

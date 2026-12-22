@@ -70,6 +70,8 @@ export interface ToolDefinition<TIn = JsonValue, TOut = JsonValue> {
  * 是因为这是工具契约的一部分，而 `core/tools` 不能反向依赖策略包（20 §3 的依赖方向）。
  */
 export interface ToolActionIntent {
+  /** 宿主标记的非隔离工具。由宿主判定，不能依靠第三方自行申报资源范围。 */
+  readonly unisolated?: 'sdk1' | 'mcp'
   /** 一句话摘要（给用户看，不是 JSON dump） */
   readonly summary: string
   readonly paths?: readonly { readonly path: string; readonly mode: 'read' | 'write' }[] | undefined

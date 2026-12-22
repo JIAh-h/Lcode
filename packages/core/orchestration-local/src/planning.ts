@@ -1,5 +1,9 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { normalizePath } from '@lcode/util'
+import { outside, snapshot } from './acceptance.ts'
+import { parseRecord } from './evidence.ts'
+import { affectedPackages, isTestFile, owners, vitestFiles } from './workspace.ts'
 import type { SessionEvent, TaskSpec, TaskReview } from '@lcode/session'
 
 type Budget = NonNullable<TaskSpec['budget']>
@@ -52,6 +56,91 @@ export function budgetReason(usage: ReturnType<typeof taskUsage>, budget: Budget
   return undefined
 }
 
+async function packageManager(root: string, dir: string, declared: unknown) {
+  const manager = typeof declared === 'string' && /^(pnpm|npm|yarn)@/.exec(declared)?.[1]
+  if (manager) return manager
+  for (const base of dir ? [dir, ''] : ['']) {
+    for (const [file, tool] of [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['package-lock.json', 'npm']] as const) {
+      if ((await snapshot(root, normalizePath(join(base, file)), false)).state === 'exists') return tool
+    }
+  }
+  return 'npm'
+}
+
+// 只为明确的 Vitest 全仓脚本生成目录过滤参数。任意封装脚本未必转发参数。
+async function rootVitest(root: string) {
+  const manifest = await snapshot(root, 'package.json', true)
+  if (manifest.state !== 'read') return
+  const pkg = parseRecord(manifest.data.toString('utf8'))
+  if ((pkg.scripts as { test?: unknown } | undefined)?.test !== 'vitest run') return
+  const manager = await packageManager(root, '', pkg.packageManager)
+  return manager === 'npm' ? 'npm test -- ' : manager + ' test '
+}
+
+/** 变更包和反向依赖一并规划。测试文件本身只归属最近的包，不能沿依赖链传播证据。 */
+export async function modulePlan(
+  root: string, paths: readonly string[], commands: Iterable<string> = [],
+  suites: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+) {
+  const warnings = new Set<string>()
+  const { affected, via } = await affectedPackages(root, paths, warnings)
+  const checks = new Map<string, string>()
+  const filters = new Map<string, Set<string>>()
+  let vitest: ReturnType<typeof rootVitest> | undefined
+  for (const [dir, pkg] of affected) {
+    const test = pkg.scripts?.test
+    if (test === undefined && pkg.name) {
+      const runner = await (vitest ??= rootVitest(root))
+      if (runner) {
+        const files = await vitestFiles(root, dir, warnings)
+        if (files.size) {
+          filters.set(dir, files)
+          checks.set(dir, runner + dir + '/')
+        }
+      }
+      continue
+    }
+    if (typeof test !== 'string' || !test.trim() || test.includes('no test specified')) continue
+    const prefix = await packageManager(root, dir, pkg.packageManager)
+    const tool = prefix === 'pnpm' ? 'pnpm --dir' : prefix === 'yarn' ? 'yarn --cwd' : 'npm --prefix'
+    checks.set(dir, tool + ' ' + dir + ' test')
+  }
+  const missing = new Map(checks)
+  const files: string[] = []
+  for (const cmd of commands) {
+    const reported = suites.get(cmd)
+    if (reported) {
+      for (const [dir, tests] of filters) {
+        if ([...tests].every(file => reported.has(file))) missing.delete(dir)
+      }
+    }
+    const match = /^(?:pnpm --dir|npm --prefix|yarn --cwd) (\S+) test$/.exec(cmd)
+    if (match) {
+      const dir = match[1]!
+      if (affected.get(dir)?.scripts?.test) missing.delete(dir)
+    }
+    if (cmd.startsWith('node --test ')) {
+      const args = cmd.slice('node --test '.length).split(' ')
+      if (args.every(arg => !arg.startsWith('-') && !outside(arg))) files.push(...args.filter(isTestFile))
+    }
+  }
+  for (const dir of (await owners(root, files, warnings)).keys()) missing.delete(dir)
+  // 同一 Vitest 入口可分批运行。每批仍需逐文件核对实际执行报告。
+  const suggestions: string[] = []
+  const runner = await vitest
+  let batch = ''
+  for (const [dir, cmd] of missing) {
+    if (!filters.has(dir)) { suggestions.push(cmd); continue }
+    if (batch && batch.length + dir.length + 2 > 1024) {
+      suggestions.push(batch)
+      batch = ''
+    }
+    batch = batch ? batch + ' ' + dir + '/' : runner + dir + '/'
+  }
+  if (batch) suggestions.push(batch)
+  return { checks, missing, suggestions, via, warnings: [...warnings] }
+}
+
 // 仅检查可信项目根的普通文件。绝不把仓库中的脚本内容拼入模型请求。
 export async function discoverChecks(root: string): Promise<string[]> {
   const regular = async (name: string) => {
@@ -62,11 +151,12 @@ export async function discoverChecks(root: string): Promise<string[]> {
   if (await regular('package.json')) {
     try {
       const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
-      const manager = await regular('pnpm-lock.yaml') ? 'pnpm' : await regular('yarn.lock') ? 'yarn' : 'npm'
-      for (const key of ['test', 'typecheck', 'lint', 'build']) {
+      const manager = await packageManager(root, '', pkg?.packageManager)
+      for (const key of ['test', 'verify', 'check', 'typecheck', 'lint', 'build']) {
         const script = pkg?.scripts?.[key]
         if (typeof script === 'string' && script.trim() && !script.includes('no test specified')) {
-          result.push(manager + (key === 'test' ? ' ' : ' run ') + key)
+          const plainNode = key === 'test' && script.trim() === 'node --test' && !pkg.scripts.pretest && !pkg.scripts.posttest
+          result.push(plainNode ? 'node --test' : manager + (key === 'test' ? ' ' : ' run ') + key)
         }
       }
     } catch { /* 配置无效时继续探测其他技术栈 */ }

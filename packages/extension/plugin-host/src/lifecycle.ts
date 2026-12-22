@@ -34,7 +34,12 @@ export interface PluginHostStarterInput {
   readonly onRequest: (method: string, params: unknown) => Promise<unknown>
 }
 
-export type PluginHostStarter = (input: PluginHostStarterInput) => Promise<PluginHostClient>
+/** 进程内宿主接收本次调用的取消信号，旧 RPC 宿主只传输 JSON 参数。 */
+interface LifecycleHost extends Pick<PluginHostClient, 'state' | 'capabilities' | 'close'> {
+  request<T>(method: string, params?: unknown, signal?: AbortSignal): Promise<T>
+}
+
+export type PluginHostStarter = (input: PluginHostStarterInput) => Promise<LifecycleHost>
 
 export interface PluginLifecycleManagerOptions {
   readonly context: Context
@@ -92,7 +97,7 @@ interface LifecycleRecord {
   state: PluginLifecycleState
   readonly disposers: Disposer[]
   stopRequested: boolean
-  host?: PluginHostClient
+  host?: LifecycleHost
   settled: Promise<ActivePlugin>
 }
 
@@ -266,14 +271,17 @@ export class PluginLifecycleManager {
       name: params.name,
       description: params.description,
       inputSchema: params.inputSchema,
-      execute: async (call) => {
+      ...(isCard(params.card) ? { card: params.card } : {}),
+      describeAction: () => ({ summary: `调用插件 ${record.target.manifest.id} 的工具 ${params.name}`, unisolated: 'sdk1' }),
+      execute: async (call, { signal }) => {
+        signal.throwIfAborted()
         const host = record.host
         if (host === undefined || host.state !== 'running') throw unavailable('Plugin tool host is unavailable')
         const result = await host.request<unknown>('plugin/tool.execute', {
           name: params.name,
           args: call.parsed,
           callId: call.callId,
-        })
+        }, signal)
         if (!isJsonValue(result)) throw activationFailed(`Plugin tool ${params.name} returned a non-JSON value`)
         return result
       },
@@ -296,7 +304,9 @@ export class PluginLifecycleManager {
     if (!(record.target.manifest.activation?.events ?? []).includes(params.event)) {
       throw undeclared(`Event ${params.event} is not declared in the plugin manifest`)
     }
-    this.#track(record, this.options.context.events.on(params.event, async (payload) => {
+    this.#track(record, this.options.context.events.on(params.event, async (payload, next?: () => Promise<void>) => {
+      // SDK 1 只订阅广播。中间件分派传入 next 时不能把可变策略对象交给插件，也不能截断处理链。
+      if (typeof next === 'function') return next()
       const host = record.host
       if (host === undefined || host.state !== 'running') return
       try {
@@ -470,7 +480,11 @@ function toActivePlugin(record: LifecycleRecord): ActivePlugin {
   return { id: record.target.manifest.id, version: record.target.manifest.version, state: record.state }
 }
 
-function isToolSpec(value: unknown): value is { name: string; description: string; inputSchema: ToolInputSchema } {
+function isCard(value: unknown): value is NonNullable<ToolDefinition['card']> {
+  return typeof value === 'string' && ['generic', 'terminal', 'diff', 'search', 'read', 'web', 'todo'].includes(value)
+}
+
+function isToolSpec(value: unknown): value is { name: string; description: string; inputSchema: ToolInputSchema; card?: unknown } {
   if (!isRecord(value) || typeof value.name !== 'string' || typeof value.description !== 'string') return false
   const schema = value.inputSchema
   if (!isRecord(schema) || schema.type !== 'object' || !isRecord(schema.properties)) return false

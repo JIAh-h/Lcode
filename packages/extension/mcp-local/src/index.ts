@@ -267,7 +267,7 @@ export function createMcpManager(deps: McpManagerDeps): McpManager {
             description: `${tool.description === '' ? tool.name : tool.description}（MCP 服务：${name}）`,
             card: 'generic',
             inputSchema: adaptSchema(tool.inputSchema),
-            describeAction: () => ({ summary: `调用 MCP 工具 ${name}/${tool.name}` }),
+            describeAction: () => ({ summary: `调用 MCP 工具 ${name}/${tool.name}`, unisolated: 'mcp' }),
             execute: async (call) => {
               if (deps.isReadOnly()) throw new Error('只读预设下不调用 MCP 工具（服务器无法被 OS 沙箱约束）')
               const result = await client.request('tools/call', { name: tool.name, arguments: call.parsed })

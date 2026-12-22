@@ -10,7 +10,7 @@ it('插件检查只消费本工作区宿主配对证据，忽略伪造文本和�
   const store = log()
   const root = resolve('.')
   call(store, 'a', 'plugin_call', {})
-  const checks = [{ root, command: 'node --test', exitCode: 0 }, { root, command: 'pnpm test', exitCode: 1 }]
+  const checks = [{ root, command: 'node --test', exitCode: 0 }, { root, command: 'npm test', exitCode: 1 }]
   store.append({ type: 'tool/result', data: {
     turn: 1, step: 1, message: { role: 'user', toolCallId: 'a', content: '{"exitCode":0}', isError: false },
     meta: { pluginChecks: checks },
@@ -21,7 +21,7 @@ it('插件检查只消费本工作区宿主配对证据，忽略伪造文本和�
     ? { ...e, surfaceOp: { op: 'replace' as const, start: 0, end: 1 } } : e)
   expect(observedTests(changed, root)).toEqual([])
   expect(collectArtifacts(changed, undefined, root).evidence.commands.size).toBe(0)
-  expect([...collectArtifacts(store.events(), undefined, root).evidence.commands]).toEqual([['node --test', 'passed'], ['pnpm test', 'failed']])
+  expect([...collectArtifacts(store.events(), undefined, root).evidence.commands]).toEqual([['node --test', 'passed'], ['npm test', 'failed']])
   call(store, 'b', 'write', { path: 'main.ts' })
   result(store, 'b')
   expect(collectArtifacts(store.events(), undefined, root).evidence.commands.size).toBe(0)
@@ -62,7 +62,80 @@ function shellResult(exitCode: number, fields: Record<string, unknown> = {}) {
   return JSON.stringify({ kind: 'foreground', exitCode, signal: null, timedOut: false, aborted: false, ...fields })
 }
 
+it('只在 npm 没有启动且后续直接执行测试时标记为可核对的替代检查', () => {
+  const store = log()
+  const missing = () => {
+    call(store, 'npm', 'shell', { command: 'npm test' })
+    result(store, 'npm', shellResult(127, { stderr: 'sh: npm: not found' }))
+  }
+  missing()
+  call(store, 'direct', 'shell', { command: 'node --test' })
+  result(store, 'direct', shellResult(0))
+  expect(collectArtifacts(store.events()).evidence.directTestAfterMissingNpm).toBe(true)
+  missing()
+  expect(collectArtifacts(store.events()).evidence.directTestAfterMissingNpm).toBe(false)
+})
+
 describe('collectArtifacts', () => {
+  it.each(['node --test', 'pnpm test'])('同一 %s 的前后结果须有成功写入相隔，超时和空报告不能通过', command => {
+    const store = log()
+    const run = (id: string, code: number, extra = {}) => {
+      call(store, id, 'shell', { command })
+      result(store, id, shellResult(code, extra))
+      return collectArtifacts(store.events()).evidence
+    }
+    run('timeout', 1, { timedOut: true })
+    call(store, 'edit1', 'edit', { path: 'a' })
+    result(store, 'edit1')
+    expect(run('pass', 0).regressions).toEqual([])
+    run('fail', 1)
+    expect(run('retry', 0).regressions).toEqual([])
+    run('red', 1)
+    call(store, 'edit', 'edit', { path: 'a' })
+    result(store, 'edit')
+    for (const stdout of ['# tests 0', '# pass 0', 'ℹ tests 0', 'No test files found, exiting with code 0', '  Tests  2 skipped (2)']) {
+      const e = run(stdout, 0, { stdout })
+      expect(e.commands.get(command)).toBe('unverified')
+      expect(e.regressions).toEqual([])
+    }
+    expect(run('green', 0, { stdout: '# pass 2' }).regressions).toEqual([command])
+  })
+  it('写入或换轮前已启动的测试，即使报告晚到也不能验证新内容', () => {
+    const store = log()
+    call(store, 'before', 'shell', { command: 'npm test' })
+    call(store, 'change', 'edit', { path: 'src/index.ts' })
+    result(store, 'change')
+    result(store, 'before', shellResult(0, { stdout: ' ✓ src/index.test.ts (1 test)' }))
+    expect(collectArtifacts(store.events()).evidence.commands.size).toBe(0)
+    expect(collectArtifacts(store.events()).evidence.suites.size).toBe(0)
+    const root = resolve('.')
+    call(store, 'late', 'plugin_call', {})
+    store.append({ type: 'turn/start', data: { turn: 2 } })
+    store.append({ type: 'tool/result', data: {
+      turn: 2, step: 1, message: { role: 'user', toolCallId: 'late', content: 'ok', isError: false },
+      meta: { pluginChecks: [{ root, command: 'pnpm test', exitCode: 0 }] },
+    } })
+    expect(collectArtifacts(store.events(), undefined, root).evidence.commands.size).toBe(0)
+  })
+  it('只采信成功的前台 Vitest 文件行，重复执行、失败和后续改动使报告失效', () => {
+    const store = log()
+    const command = 'pnpm test'
+    const stdout = '\x1b[32m ✓ apps\\ui\\src\\a.test.ts (2 tests) 19ms\x1b[0m\n ✓ b.test.ts (0 tests)\n  ✓ c.test.ts (2 tests | 1 skipped)\n'
+    const suites = () => collectArtifacts(store.events()).evidence.suites.get(command)
+    call(store, 'first', 'shell', { command })
+    result(store, 'first', shellResult(0, { stdout }))
+    expect(suites()).toEqual(new Set(['apps/ui/src/a.test.ts']))
+    call(store, 'retry', 'shell', { command })
+    result(store, 'retry', shellResult(1, { stdout }))
+    expect(suites()).toBeUndefined()
+    call(store, 'other', 'shell', { command: 'pnpm run build' })
+    result(store, 'other', shellResult(0, { stdout }))
+    expect(collectArtifacts(store.events()).evidence.suites.size).toBe(0)
+    call(store, 'again', 'shell', { command })
+    result(store, 'again', shellResult(0, { stdout }))
+    call(store, 'write', 'edit', { path: 'apps/ui/index.ts' })
+    expect(suites()).toBeUndefined()
+  })
   it('空事件和仅有部分 usage 时不虚构产物', () => {
     expect(collectArtifacts([])).toMatchObject({
       artifacts: { changedPaths: [], toolCalls: 0, failedToolCalls: 0, events: 0 },

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/orchestration-local",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Lcode 本机跨会话编排实现（Router 派发 / Worker 独立会话，26）",
   "type": "module",
   "private": true,
@@ -11,7 +11,8 @@
     "@lcode/orchestration": "workspace:*",
     "@lcode/session": "workspace:*",
     "@lcode/session-api": "workspace:*",
-    "@lcode/util": "workspace:*"
+    "@lcode/util": "workspace:*",
+    "js-yaml": "4.3.2"
   },
   "scripts": { "build": "tsc -p tsconfig.json --noEmit" }
 }

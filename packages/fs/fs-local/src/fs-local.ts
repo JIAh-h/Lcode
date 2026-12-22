@@ -19,7 +19,7 @@ import type {
 } from '@lcode/fs'
 import { canonicalPath, normalizePath } from '@lcode/fs'
 import { ERROR_CODES, LcodeErrorImpl } from '@lcode/util'
-import { readFileSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
 import { mkdir, readFile, readdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -116,6 +116,7 @@ export function createLocalFs(options: LocalFsOptions): FsService {
       const file = abs(path)
       let text: string
       try {
+        if (binaryFile(file)) throw new Error('二进制文件，请改用相应的文件解析工具')
         text = await readFile(file, 'utf8')
       } catch (err) {
         throw ioFailed(`读取失败：${file}`, err)
@@ -246,7 +247,8 @@ export function createLocalFs(options: LocalFsOptions): FsService {
         if (include !== undefined && !include.test(basename(rel)) && !include.test(rel)) return
         let text: string
         try {
-          text = readFileSyncText(file)
+          if (binaryFile(file)) return
+          text = readFileSync(file, 'utf8')
         } catch {
           return // 二进制 / 读不动：跳过，不让一个文件毁掉整次搜索
         }
@@ -258,7 +260,10 @@ export function createLocalFs(options: LocalFsOptions): FsService {
           total += 1
           // 收集到上限就只记数（`total` 仍要准，否则"截断了多少"说不清）
           if (matches.length < max) {
-            matches.push({ path: rel, line: i + 1, column: at.index + 1, text: line })
+            const start = Math.max(0, at.index - 256)
+            const snippet = line.length <= 1024 ? line :
+              (start ? '…' : '') + line.slice(start, start + 1024) + (line.length > start + 1024 ? '…' : '')
+            matches.push({ path: rel, line: i + 1, column: at.index + 1, text: snippet })
           }
         }
       })
@@ -330,11 +335,14 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-function readFileSyncText(file: string): string {
-  // grep 里用同步读：遍历是深度优先的顺序流程，异步化只是把 await 撒得到处都是、
-  // 并不带来并发收益（真正的并发要按批 gather，那是性能优化之后再做的事）。
-  // 注意要 `import { readFileSync } from 'node:fs'`，ESM 下没有 require。
-  return readFileSync(file, 'utf8')
+function binaryFile(file: string): boolean {
+  const fd = openSync(file, 'r')
+  try {
+    const head = Buffer.allocUnsafe(8192)
+    return head.subarray(0, readSync(fd, head)).includes(0)
+  } finally {
+    closeSync(fd)
+  }
 }
 
 function linesOf(text: string): readonly string[] {

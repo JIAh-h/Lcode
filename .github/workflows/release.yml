@@ -116,7 +116,7 @@ jobs:
         timeout-minutes: 5
         run: pnpm --filter @lcode/desktop smoke:studio
 
-      - name: 真实安装器从 v0.1.4 升级并读取已有会话
+      - name: 真实安装器从 v0.1.5 升级并读取已有会话
         timeout-minutes: 8
         shell: pwsh
         env:
@@ -124,10 +124,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '需要临时 Windows runner' }
-          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.4.exe'
+          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.5.exe'
           $dest = Join-Path $env:RUNNER_TEMP 'LcodeUpgrade'
-          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.4/Lcode-Setup-0.1.4.exe' -OutFile $old -MaximumRetryCount 2
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '54CC73F5F807D1DDAE9D3B2BF1ED9F50A0FDA421AB806420A0B29EAA15600B7B') { throw '旧安装器摘要不匹配' }
+          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.5/Lcode-Setup-0.1.5.exe' -OutFile $old -MaximumRetryCount 2
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne 'FB04A60457B66F269230697BD21F465C50A31E0760457F5A1AF0628C01AB1D49') { throw '旧安装器摘要不匹配' }
           $process = Start-Process -FilePath $old -ArgumentList '/S',"/D=$dest" -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "旧版安装失败 $($process.ExitCode)" }
           $env:LCODE_TEST_EXE = Join-Path $dest 'Lcode.exe'
@@ -150,21 +150,21 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body: |
-            ## v0.1.5 · 插件平台与创造模式 2.0
+            ## v0.1.6 · 自主工程开发
 
-            - 在创造模式中用自然语言描述需求，模型可以查询当前 SDK、编写插件、试装排错，并在确认后启用。
-            - SDK 2 支持侧边栏、会话顶部、设置面板和背景。内置创作示例包括动态壁纸、今日模型费用、项目检查。
-            - 设置页支持安装后预览、启停和切换插件版本。升级后可以切回保留的旧版并恢复对应配置。
-            - SDK 2 脚本在受限环境执行。项目文件读取、检查命令、网络和模型调用需逐次确认。旧版插件仍应仅启用可信来源。
-            - 修复内置能力开关和重建会话索引时丢失插件安装记录的问题。
+            - 直接描述要修复的问题。Lcode 会在可信工作区查找检查命令，在 Node 多包项目中追踪受影响的下游模块。
+            - 任务卡和 CLI 逐项展示改动、检查结果与未验证原因。文件再次改动后，旧测试结果随即失效。
+            - 继续中断任务时，Lcode 会核对已记录文件的变化，要求先读后改。显式任务可限制执行预算与修复次数。
+            - 旧版插件与 MCP 工具调用新增工作区信任、权限和逐次审批检查。请继续只启用可信来源。
+            - 从本版起，检查更新只获取版本信息。下载和重启安装都由你主动选择，普通退出不会安装更新。旧客户端升级到本版前仍按旧策略运行。
 
-            [查看插件使用说明和示例](https://github.com/JIAh-h/Lcode/blob/v0.1.5/docs/36-插件平台与创造模式.md)
+            [查看任务执行与验收指南](https://github.com/JIAh-h/Lcode/blob/v0.1.6/docs/35-主会话任务执行与验收.md)
 
             ## 安装
 
             | 文件 | 说明 |
             |---|---|
-            | `${{ steps.assets.outputs.installer }}` | **推荐**：Windows x64 安装器，支持自动更新 |
+            | [`${{ steps.assets.outputs.installer }}`](https://github.com/JIAh-h/Lcode/releases/download/${{ github.ref_name }}/${{ steps.assets.outputs.installer }}) | **推荐** Windows x64 安装器，支持应用内更新 |
             | `lcode-win32-x64.zip` | 便携版，解压即用，**不支持自动更新** |
 
             请从本仓库的 Release 下载。未签名的安装包可能触发 Windows SmartScreen 提示。

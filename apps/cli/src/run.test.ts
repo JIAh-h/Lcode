@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { parseExplicitTask, parseRunArgs } from './run.ts'
+import { formatDeliverables, parseExplicitTask, parseRunArgs } from './run.ts'
+
+it('多项交付分开报告文件证据和未核实的需求', () => {
+  expect(formatDeliverables({ checks: [] })).toBe('')
+  const report = formatDeliverables({
+    deliverables: ['修改 a.ts', '再优化布局'], deliverablePlan: [{ check: 0 }, { after: 0 }],
+    checks: [{ kind: 'fileChanged', path: 'a.ts' }, { kind: 'commandSucceeded', command: 'npm test' }],
+    results: [{ status: 'passed', reasons: [] }, { status: 'passed', reasons: [] }],
+  })
+  expect(report).toContain('文件变更 a.ts [passed]')
+  expect(report).toContain('交付项 2（接第 1 项） 再优化布局 · 待独立核实')
+})
 
 describe('lcode run 参数', () => {
   it('只在用户显式传入时授信目标工作区', () => {

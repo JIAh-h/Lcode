@@ -1,6 +1,6 @@
 {
   "name": "@lcode/subprocess",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Lcode 能力层接口：子进程（进程树可整体终止，文档 20 §6.1 subprocess 族，ctx.subprocess）",
   "type": "module",
   "private": true,

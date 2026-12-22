@@ -1,6 +1,6 @@
 {
   "name": "@lcode/agent-presets",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "预设装配实现",
   "type": "module",
   "private": true,

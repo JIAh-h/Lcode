@@ -18,10 +18,8 @@ import type { Disposer } from '@lcode/util'
  * "模型执行的命令"（shell/bash）。官方沙箱文档原文：「Only a confined execution
  * reaches `ctx.sandbox`」。
  *
- * 插件安全不靠进程沙箱，而靠：
- * 1. 插件只能调用 `ctx` 明确提供的能力；
- * 2. manifest 声明什么才能注册什么（生命周期层逐项核对 `contributes`）；
- * 3. 文件/网络能力按 `permissions` 白名单判定。
+ * SDK 1 仅适用于完全可信代码。宿主校验贡献声明并在模型调用工具前审批，
+ * permissions 无法限制插件自行导入的 Node API，也不能隔离激活和事件回调。
  *
  * ## 代价与对策
  *
@@ -34,7 +32,7 @@ export interface InProcessPluginHost {
   readonly exited: Promise<{ readonly code: number | null; readonly signal: string | null }>
   readonly state: 'starting' | 'running' | 'closed' | 'crashed'
   initialize(): Promise<void>
-  request<T>(method: string, params?: unknown): Promise<T>
+  request<T>(method: string, params?: unknown, signal?: AbortSignal): Promise<T>
   close(): Promise<void>
 }
 
@@ -47,7 +45,7 @@ export interface InProcessHostOptions {
   readonly onRequest: (method: string, params: unknown) => Promise<unknown>
 }
 
-type ToolExecute = (args: unknown, call: Readonly<{ callId: string }>) => unknown | Promise<unknown>
+type ToolExecute = (args: unknown, call: Readonly<{ callId: string; signal?: AbortSignal }>) => unknown | Promise<unknown>
 
 /** 插件侧上下文：形状与 utility-runner 的 createContext 一致 */
 interface PluginContext {
@@ -99,10 +97,9 @@ export function createInProcessPluginHost(options: InProcessHostOptions): InProc
 
   /** 工具名 → 插件交出的执行函数（隐藏层：由本项目持有，不暴露给生命周期层） */
   const toolExecutes = new Map<string, ToolExecute>()
-  /** 监听器 id → 回调；key 用 `listenerId`（生命周期层分配） */
+  /** 同一事件可以有多个独立订阅。 */
   const listeners = new Map<string, (payload: unknown) => void | Promise<void>>()
-  /** 事件名 → listenerId，供 plugin/event 反查 */
-  const listenerIds = new Map<string, string>()
+  let listenerSequence = 0
   /** 路由路径 → 插件交出的处理函数（由 plugin/route 调用，见 §9.7） */
   const routeHandlers = new Map<string, (request: RouteRequest) => RouteResponse | Promise<RouteResponse>>()
   let activationDispose: Disposer | undefined
@@ -125,13 +122,8 @@ export function createInProcessPluginHost(options: InProcessHostOptions): InProc
       })
     },
     async on(event, handler) {
-      /*
-       * 生命周期层分配的 listenerId 形如 `plugin:<event>`；
-       * 这里按事件名存，`plugin/event` 时按 listenerId 反查。
-       */
-      const listenerId = `plugin:${event}`
+      const listenerId = `plugin:${++listenerSequence}:${event}`
       listeners.set(listenerId, handler)
-      listenerIds.set(event, listenerId)
       await options.onRequest('ctx/registerListener', { event, listenerId })
     },
     async registerRoute(path, handler) {
@@ -173,7 +165,7 @@ export function createInProcessPluginHost(options: InProcessHostOptions): InProc
         throw error
       }
     },
-    async request<T>(method: string, params?: unknown): Promise<T> {
+    async request<T>(method: string, params?: unknown, signal?: AbortSignal): Promise<T> {
       if (state !== 'running') throw new Error('plugin host is not running')
       /* 与 utility-runner 的 requestFromCore 一一对应 */
       if (method === 'plugin/tool.execute') {
@@ -186,7 +178,7 @@ export function createInProcessPluginHost(options: InProcessHostOptions): InProc
          * 宿主的行为一致（那边是 RPC 返回 error）。
          */
         try {
-          return (await execute(args, { callId: typeof callId === 'string' ? callId : '' })) as T
+          return (await execute(args, { callId: typeof callId === 'string' ? callId : '', ...(signal ? { signal } : {}) })) as T
         } catch (error) {
           throw new Error(`plugin tool ${String(name)} failed: ${messageOf(error)}`)
         }
@@ -246,7 +238,6 @@ export function createInProcessPluginHost(options: InProcessHostOptions): InProc
       } finally {
         toolExecutes.clear()
         listeners.clear()
-        listenerIds.clear()
         routeHandlers.clear()
         activationDispose = undefined
         state = 'closed'

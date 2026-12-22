@@ -227,9 +227,17 @@ describe('glob / grep：截断必须显式标注', () => {
   it('grep 遇二进制/读不动的文件跳过，不毁掉整次搜索', async () => {
     write('a.ts', 'NEEDLE')
     // 写一个含非法 UTF-8 的"二进制"
-    writeFileSync(join(root, 'bin.dat'), Buffer.from([0xff, 0xfe, 0x00, 0x41]))
+    writeFileSync(join(root, 'bin.dat'), 'MZ\0NEEDLE')
+    await expect(fs.read('bin.dat')).rejects.toThrow()
     const r = await fs.grep('NEEDLE')
     expect(r.matches.map((m) => m.path)).toEqual(['a.ts'])
+  })
+
+  it('超长行只返回命中附近，保留原列号', async () => {
+    write('bundle.js', 'x'.repeat(5000) + 'NEEDLE' + 'x'.repeat(5000))
+    const [m] = (await fs.grep('NEEDLE')).matches
+    expect(m?.column).toBe(5001)
+    expect(m?.text).toMatch(/^…x{256}NEEDLEx+…$/)
   })
 
   it('include 过滤生效', async () => {

@@ -94,6 +94,16 @@ describe('fs-sandbox', () => {
     expect(before).toEqual([null, 'first'])
   })
 
+  it('搜索跳过含命中词的二进制文件并限制长行片段', async () => {
+    const { service } = makeService()
+    writeFileSync(join(workspace, 'binary'), 'MZ\0needle')
+    writeFileSync(join(workspace, 'text'), 'x'.repeat(2000) + 'needle')
+    await expect(service.read('binary')).rejects.toThrow()
+    await expect(service.grep('needle')).resolves.toMatchObject({
+      total: 1, matches: [{ path: 'text', column: 2001, text: '…' + 'x'.repeat(256) + 'needle' }],
+    })
+  })
+
   it('工作区内读写/编辑/搜索走受控 worker', async () => {
     const { service, authority } = makeService()
     const file = join(workspace, 'src', 'a.ts')

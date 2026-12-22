@@ -1,12 +1,13 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { asSessionId, normalizePath } from '@lcode/util'
-import { deriveChatTodos, deriveTaskProgress, InMemorySessionStore } from '@lcode/session'
+import { deriveChatTodos, deriveDeliverables, deriveTaskProgress, InMemorySessionStore, isTaskCheckCommand } from '@lcode/session'
 import type { SessionRole, UserMessage } from '@lcode/session'
 import { intent } from './intent.ts'
-import { budgetReason, discoverChecks } from './planning.ts'
+import { budgetReason, discoverChecks, modulePlan } from './planning.ts'
 import { createTaskPolicy, parseTask, taskPrompt } from './task.ts'
 
 let root: string
@@ -22,16 +23,116 @@ beforeEach(async () => {
 })
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
-function start(content?: UserMessage['content'], role: SessionRole = 'normal') {
+function start(content?: UserMessage['content'], role: SessionRole = 'normal', trusted?: boolean) {
   const resumedFrom = content === undefined ? turn : undefined
   session.append({ type: 'turn/start', data: { turn: ++turn } })
   if (content !== undefined) session.append({ type: 'user/message', data: { role: 'user', content } })
-  return createTaskPolicy(() => root)({ session, turn, resumedFrom, sessionId: 'test', role, signal: controller.signal })
+  const prepare = createTaskPolicy(() => root, trusted === undefined ? undefined : () => trusted)
+  return prepare({ session, turn, resumedFrom, sessionId: 'test', role, signal: controller.signal })
 }
 const progress = () => deriveTaskProgress(session.events())
 const end = (reason: 'completed' | 'cancelled' = 'completed') => session.append({ type: 'turn/end', data: { turn, reason } })
 
 describe('显式任务的执行边界', () => {
+  it('可信项目续跑对比写入摘要和未改目标，保护用户改动直到重新读取并精确编辑', async () => {
+    await writeFile(join(root, 'same.ts'), '相同')
+    await start('/task 修复\n/changed a.ts\n/changed b.ts\n/changed same.ts', 'normal', true)
+    const tool = (name: string, path: string, failed = false) => {
+      const callId = 'id' + session.events().length
+      session.append({ type: 'tool/call', data: { turn, step: 1, callId, name, arguments: JSON.stringify({ path }) } })
+      session.append({ type: 'tool/result', data: { turn, step: 1, message: {
+        role: 'user', toolCallId: callId, content: 'ok', isError: failed,
+      } } })
+      return callId
+    }
+    const callId = tool('write', 'a.ts')
+    for (const path of ['a.ts', '../outside']) session.append({ type: 'checkpoint/change',
+      data: { callId, path: join(root, path), before: null, after: 'old' } })
+    tool('read', 'a.ts')
+    end('cancelled')
+    await writeFile(join(root, 'a.ts'), '用户改动')
+    await writeFile(join(root, 'b.ts'), '用户新增')
+    const p = await start('继续', 'normal', true)
+    const guard = (name: string, path: string, replaceAll = false) =>
+      p!.beforeTool!({ name, arguments: JSON.stringify({ path, replaceAll }), callId: 'check' })
+    expect(new Set(progress()?.protectedPaths)).toEqual(new Set(['a.ts', 'b.ts']))
+    expect(taskPrompt(session.events())).toContain('暂停期间文件发生变化')
+    expect(guard('write', 'same.ts')).toBeUndefined()
+    expect(guard('delete', './b.ts')).toContain('精确')
+    expect(guard('edit', 'a.ts')).toContain('先 read')
+    tool('read', 'a.ts', true)
+    expect(guard('edit', join(root, 'a.ts'))).toContain('先 read')
+    tool('read', './a.ts')
+    expect(guard('edit', 'a.ts', true)).toContain('精确')
+    expect(guard('edit', 'a.ts')).toBeUndefined()
+    expect(guard('write', 'a.ts')).toContain('精确')
+    expect(p!.beforeTool!({ name: 'edit', arguments: '{}', callId: 'bad' })).toBeUndefined()
+    await p!.requestNextStep(1)
+    expect(progress()?.warnings).toContain('暂停期间的文件变化尚未核对：b.ts')
+    end()
+    const next = await start('/continue-task', 'normal', true)
+    tool('read', 'a.ts')
+    tool('read', 'b.ts')
+    await next!.requestNextStep(2)
+    expect(progress()?.warnings).toEqual([])
+  })
+
+  it('直接的 Node 测试入口优先使用原命令，保留涉及前后置钩子的包管理器', async () => {
+    for (const scripts of [{ test: 'node --test' }, { test: 'node --test', posttest: 'report' }]) {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ scripts }))
+      expect(await discoverChecks(root)).toEqual([scripts.posttest ? 'npm test' : 'node --test'])
+    }
+  })
+
+  it.each([
+    ['找不到 npm 后直接测试', 'missing', 'passed'],
+    ['未命中只读探测不影响后续完整验证', 'read', 'passed'],
+    ['实际测试失败不能替代', 'assertion', 'failed'],
+    ['用户指定 npm 不得替代', 'explicit', 'failed'],
+    ['包含钩子不能跳过', 'hook', 'failed'],
+    ['改过清单不能替代', 'manifest', 'failed'],
+    ['测试之后启动失败不能倒用旧结果', 'reverse', 'failed'],
+    ['改动后旧的直接测试失效', 'stale', 'failed'],
+  ])('%s', async (_, scenario, expected) => {
+    const scripts = { test: 'node --test', ...(scenario === 'hook' ? { pretest: 'prepare' } : {}) }
+    await writeFile(join(root, 'package.json'), JSON.stringify({ scripts }))
+    const goal = scenario === 'explicit' ? '修复错误，运行 npm test' : '修复错误，完成后验证'
+    const policy = await start(goal, 'normal', true)
+    const record = (name: string, args: object, data: object, isError = false) => {
+      const callId = String(session.events().length)
+      session.append({ type: 'tool/call', data: { turn, step: 1, callId, name, arguments: JSON.stringify(args) } })
+      session.append({ type: 'tool/result', data: { turn, step: 1, message: {
+        role: 'user', toolCallId: callId, isError, content: JSON.stringify(data),
+      } } })
+    }
+    if (scenario === 'read') record('read', { path: 'missing' }, {}, true)
+    record('edit', { path: scenario === 'manifest' ? 'package.json' : 'main.js' }, {})
+    const direct = () => record('shell', { command: 'node --test' }, { kind: 'foreground', exitCode: 0 })
+    if (scenario === 'reverse') direct()
+    record('shell', { command: 'npm test' }, {
+      kind: 'foreground', exitCode: 1,
+      stderr: scenario === 'assertion' ? 'AssertionError' : "'npm' is not recognized as an internal or external command",
+    })
+    if (scenario !== 'reverse') direct()
+    if (scenario === 'stale') record('edit', { path: 'main.js' }, {})
+    if (await policy!.requestNextStep(1)) expect(await policy!.requestNextStep(2)).toBe(false)
+    expect(progress()?.status).toBe(expected)
+    if (expected === 'passed') expect(progress()?.checks).toEqual([{ kind: 'commandSucceeded', command: 'node --test' }])
+  })
+
+  it('回放同一命令修复前后的退出结果，后续写入撤销绿灯', async () => {
+    const p = await start('/task 修复\n/test node --test')
+    for (const id of ['fail', 'edit', 'pass', 'stale']) {
+      const shell = id === 'fail' || id === 'pass'
+      session.append({ type: 'tool/call', data: { turn, step: 1, callId: id, name: shell ? 'shell' : 'edit',
+        arguments: JSON.stringify(shell ? { command: 'node --test' } : { path: 'index.ts' }) } })
+      session.append({ type: 'tool/result', data: { turn, step: 1, message: {
+        role: 'user', toolCallId: id, isError: false, content: JSON.stringify({ kind: 'foreground', exitCode: id === 'fail' ? 1 : 0 }),
+      } } })
+      await p!.requestNextStep(1)
+      expect(progress()?.regressions).toEqual(id === 'pass' ? ['node --test'] : undefined)
+    }
+  })
   it('按项目约定验收只采信宿主实际检查，失败不自动重复调用插件', async () => {
     for (const exitCode of [1, 0]) {
       const policy = await start('/task 按项目约定验收\n/test node --test\n/repair')
@@ -302,7 +403,225 @@ describe('执行过程复核', () => {
   })
 })
 
+describe('多模块项目检查', () => {
+  const moduleTests = async (root: string, paths: string[]) => (await modulePlan(root, paths)).checks
+  const missingModuleTests = async (root: string, paths: string[], commands: string[]) => (await modulePlan(root, paths, commands)).missing
+  const dir = 'apps/api'
+  const file = 'apps/api/src/index.ts'
+  const manifest = 'apps/api/package.json'
+  const pkg = JSON.stringify({ scripts: { test: 'internal-script-content' } })
+  beforeEach(async () => {
+    await mkdir(join(root, dir, 'src'), { recursive: true })
+    await writeFile(join(root, manifest), pkg)
+  })
+
+  it('仅可信项目根据文件目标推荐测试，脚本正文不进入提示', async () => {
+    await start('修改 ' + file)
+    expect(taskPrompt(session.events())).not.toContain('npm --prefix')
+    end()
+    await start('修改 ' + file, 'normal', true)
+    expect(taskPrompt(session.events())).toContain('npm --prefix apps/api test')
+    expect(taskPrompt(session.events())).not.toContain('internal-script-content')
+    end()
+    const manual = await start('/task 查看清单\n/exists ' + manifest, 'normal', true)
+    expect(taskPrompt(session.events())).not.toContain('npm --prefix')
+    expect(await manual!.requestNextStep(1)).toBe(false)
+    expect(progress()?.status).toBe('passed')
+  })
+
+  it('优先使用模块声明、独立锁文件，再参考仓库锁文件，按包去重', async () => {
+    const commands = async () => [...(await moduleTests(root, [join(root, file), file, 'apps/api/index.ts'])).values()]
+    await writeFile(join(root, 'yarn.lock'), '')
+    expect(await commands()).toEqual(['yarn --cwd apps/api test'])
+    await writeFile(join(root, 'pnpm-lock.yaml'), '')
+    expect(await commands()).toEqual(['pnpm --dir apps/api test'])
+    for (const [lock, prefix] of [['package-lock.json', 'npm --prefix'], ['yarn.lock', 'yarn --cwd'], ['pnpm-lock.yaml', 'pnpm --dir']] as const) {
+      await writeFile(join(root, dir, lock), '')
+      expect(await commands()).toEqual([prefix + ' apps/api test'])
+      expect(isTaskCheckCommand(prefix + ' apps/api test')).toBe(true)
+    }
+    await writeFile(join(root, manifest), JSON.stringify({ packageManager: 'npm@10', scripts: { test: 'jest' } }))
+    expect(await commands()).toEqual(['npm --prefix apps/api test'])
+  })
+
+  it('越界、依赖目录、过深和含命令字符的路径不生成建议，异常子包不回退到父包', async () => {
+    for (const suffix of ['../x', '--flag', 'api;echo', 'a/../b']) {
+      expect(isTaskCheckCommand('npm --prefix ' + suffix + ' test')).toBe(false)
+    }
+    expect(isTaskCheckCommand('pnpm --dir apps/api test && echo ok')).toBe(false)
+    for (const bad of ['{', '{}', '{"scripts":{"test":"no test specified"}}', 'x'.repeat(2 * 1024 * 1024 + 1)]) {
+      await writeFile(join(root, dir, 'src', 'package.json'), bad)
+      expect(await moduleTests(root, [file, '../other/x', dir + '/node_modules/p/x', dir + '/a;echo/x',
+        dir + '/a'.repeat(12) + '/x'])).toEqual(new Map())
+    }
+  })
+
+  it('子包缺少独立测试时，只对已知的根 Vitest 命令推荐包目录过滤', async () => {
+    await writeFile(join(root, manifest), '{"name":"@example/api"}')
+    expect(await moduleTests(root, [file])).toEqual(new Map())
+    await writeFile(join(root, 'package.json'), '{"scripts":{"test":"node custom.js"}}')
+    expect(await moduleTests(root, [file])).toEqual(new Map())
+    await writeFile(join(root, 'package.json'), '{"scripts":{"test":"vitest run"}}')
+    await writeFile(join(root, dir, 'src', 'index.test.ts'), '')
+    expect((await moduleTests(root, [file])).get(dir)).toBe('npm test -- apps/api/')
+    await writeFile(join(root, 'pnpm-lock.yaml'), '')
+    const cmd = 'pnpm test apps/api/'
+    expect(isTaskCheckCommand(cmd)).toBe(true)
+    expect((await missingModuleTests(root, [file], ['pnpm test apps/other/'])).get(dir)).toBe(cmd)
+    expect((await missingModuleTests(root, [file], [cmd])).has(dir)).toBe(true)
+    expect((await modulePlan(root, [file], [cmd], new Map([[cmd, new Set(['apps/api/src/index.test.ts'])]]))).missing.size).toBe(0)
+  })
+
+  it('父包与子包各自验收，根级结果、越界参数和选项不冒充模块结果', async () => {
+    await writeFile(join(root, 'apps', 'package.json'), pkg)
+    const paths = ['apps/index.ts', file]
+    const missing = async (...commands: string[]) => [...(await missingModuleTests(root, paths, commands)).keys()]
+    expect(await missing('npm test', 'node --test ../apps/api/file', 'node --test --test-name-pattern apps/api/file')).toEqual(['apps', dir])
+    expect(await missing('node --test ./apps/api/src/index.test.ts')).toEqual(['apps'])
+    expect(await missing('npm --prefix apps test', 'pnpm --dir apps/api test')).toEqual([])
+  })
+
+  it.each(['只运行 npm test', '运行 npm test'])('用户指定%s，不能擅自补跑其他包', async instruction => {
+    const policy = await start('修改 ' + file + '，' + instruction, 'normal', true)
+    await writeFile(join(root, file), 'ok')
+    session.append({ type: 'tool/call', data: { turn, step: 1, callId: 'w', name: 'write', arguments: JSON.stringify({ path: file }) } })
+    session.append({ type: 'tool/result', data: { turn, step: 1, message: { role: 'user', toolCallId: 'w', content: 'ok', isError: false } } })
+    session.append({ type: 'tool/call', data: { turn, step: 2, callId: 's', name: 'shell', arguments: '{"command":"npm test"}' } })
+    session.append({ type: 'tool/result', data: { turn, step: 2, message: { role: 'user', toolCallId: 's', content: '{"kind":"foreground","exitCode":0}', isError: false } } })
+    expect(await policy!.requestNextStep(2)).toBe(false)
+    expect(progress()?.status).toBe('unverified')
+    expect(progress()?.reasons.join(' ')).toContain('apps/api')
+  })
+})
+
 describe('自主任务交付', () => {
+  it('并列路径保留次序和约束，调整计划与中断续跑都不丢失交付项', async () => {
+    await start('先修改 src\\a.ts 和 b.ts，然后更新 README.md，然后保持 API 兼容，运行 pnpm test', 'normal', true)
+    const initial = progress()!
+    expect(initial.checks).toEqual([
+      { kind: 'fileChanged', path: 'src/a.ts' }, { kind: 'fileChanged', path: 'b.ts' },
+      { kind: 'fileChanged', path: 'README.md' }, { kind: 'commandSucceeded', command: 'pnpm test' },
+    ])
+    expect(initial.constraints).toEqual(['保持 API 兼容'])
+    expect(initial.deliverablePlan).toEqual([{ check: 0 }, { check: 1 }, { check: 2, after: 1 }])
+    expect(taskPrompt(session.events())).toContain('接在第 2 项之后')
+    session.append({ type: 'todo/write', data: { todos: [{ id: '1', text: '临时改为只处理 README', status: 'done' }] } })
+    end('cancelled')
+    const resume = await start('继续', 'normal', true)
+    expect(progress()?.deliverables).toEqual(initial.deliverables)
+    expect(progress()?.deliverablePlan).toEqual(initial.deliverablePlan)
+    expect(progress()?.constraints).toEqual(initial.constraints)
+    await resume!.requestNextStep(1)
+    expect(deriveDeliverables(progress()!).map(row => row.path)).toEqual(['src/a.ts', 'b.ts', 'README.md'])
+  })
+
+  it('重复路径、越界路径和自由文本不借用其他检查，旧版记录仍可读取', async () => {
+    await start('修改 a.ts 和相关逻辑，更新 a.ts，修复 ../b.ts')
+    expect(progress()?.deliverablePlan).toEqual([{ check: 0 }, {}, {}])
+    expect(deriveDeliverables({ checks: [] })).toEqual([])
+    expect(deriveDeliverables({ checks: [], deliverables: ['历史目标'] })[0]?.status).toBe('unverified')
+  })
+
+  it('一项文件变更和命令通过不能替代另一项独立需求的验收', async () => {
+    const policy = await start('修改 a.ts，优化布局，运行 pnpm test', 'normal', true)
+    await writeFile(join(root, 'a.ts'), 'ok')
+    session.append({ type: 'tool/call', data: { turn, step: 1, callId: 'w', name: 'write', arguments: '{"path":"a.ts"}' } })
+    session.append({ type: 'tool/result', data: { turn, step: 1, message: { role: 'user', toolCallId: 'w', content: 'ok', isError: false } } })
+    session.append({ type: 'tool/call', data: { turn, step: 2, callId: 's', name: 'shell', arguments: '{"command":"pnpm test"}' } })
+    session.append({ type: 'tool/result', data: { turn, step: 2, message: { role: 'user', toolCallId: 's', content: '{"kind":"foreground","exitCode":0}', isError: false } } })
+    expect(await policy!.requestNextStep(2)).toBe(false)
+    expect(progress()?.results?.map(r => r.status)).toEqual(['passed', 'passed'])
+    expect(progress()?.status).toBe('unverified')
+    expect(progress()?.reasons.join(' ')).toContain('优化布局')
+    expect(deriveDeliverables(progress()!).map(row => row.status)).toEqual(['passed', 'unverified'])
+  })
+  it('共享包自身通过仍须确认间接依赖的应用，修正兼容性后重跑才通过', async () => {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }))
+    for (const [name, dep] of [['lib', ''], ['bridge', 'lib'], ['app', 'bridge'], ['other', '']] as const) {
+      const dir = join(root, 'packages', name)
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'package.json'), JSON.stringify({
+        name, dependencies: dep ? { [dep]: 'workspace:*' } : {}, scripts: name === 'bridge' ? {} : { test: 'node --test' },
+      }))
+    }
+    const path = 'packages/lib/value.cjs'
+    await writeFile(join(root, path), 'module.exports = () => 0')
+    await writeFile(join(root, 'packages/lib/value.test.cjs'), 'require("node:assert/strict").equal(require("./value.cjs")(2), 4)')
+    await writeFile(join(root, 'packages/bridge/index.cjs'), 'module.exports = require("../lib/value.cjs")')
+    await writeFile(join(root, 'packages/app/value.test.cjs'), 'require("node:assert/strict").equal(require("../bridge/index.cjs")(), 2)')
+    const policy = await start('修复 ' + path + ' 并验证', 'normal', true)
+    function record(name: string, args: object, result: object) {
+      const callId = String(session.events().length)
+      session.append({ type: 'tool/call', data: { turn, step: 1, callId, name, arguments: JSON.stringify(args) } })
+      session.append({ type: 'tool/result', data: { turn, step: 1, message: {
+        role: 'user', toolCallId: callId, isError: false, content: JSON.stringify(result),
+      } } })
+    }
+    const test = (pkg: string, expected: number, report = true) => {
+      const file = 'packages/' + pkg + '/value.test.cjs'
+      const exitCode = spawnSync(process.execPath, ['--test', file], { cwd: root }).status
+      expect(exitCode).toBe(expected)
+      if (report) record('shell', { command: 'node --test ' + file }, { kind: 'foreground', exitCode })
+    }
+    test('lib', 1, false)
+    await writeFile(join(root, path), 'module.exports = x => x * 2')
+    record('edit', { path }, {})
+    test('lib', 0)
+    test('app', 1, false)
+    const repair = await policy!.requestNextStep(1)
+    expect(session.events().find(e => e.type === 'task/evaluated')?.data).toMatchObject({ status: 'unverified', failure: 'missing' })
+    expect(repair).toBe(true)
+    expect(taskPrompt(session.events())).toContain('npm --prefix packages/app test')
+    expect(taskPrompt(session.events())).not.toContain('packages/other')
+    test('app', 1)
+    expect(await policy!.requestNextStep(2)).toBe(false)
+    expect(progress()?.status).toBe('failed')
+    end()
+    const resume = await start('继续', 'normal', true)
+    expect(progress()?.protectedPaths).toContain(path)
+    record('read', { path }, {})
+    await writeFile(join(root, path), 'module.exports = (x = 1) => x * 2')
+    record('edit', { path }, {})
+    test('lib', 0)
+    test('app', 0)
+    expect(await resume!.requestNextStep(3)).toBe(false)
+    expect(progress()?.status).toBe('passed')
+  })
+
+  it('多模块仓库中修改了 A，只跑 B 的绿灯不能交付 A，补跑 A 后才通过', async () => {
+    for (const pkg of ['a', 'b']) {
+      const dir = join(root, 'packages', pkg)
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }))
+      await writeFile(join(dir, 'value.cjs'), 'module.exports = ' + (pkg === 'a' ? 0 : 1))
+      await writeFile(join(dir, 'value.test.cjs'), 'require("node:assert/strict").equal(require("./value.cjs"), 1)')
+    }
+    const run = (pkg: string) => spawnSync(process.execPath, ['--test', 'packages/' + pkg + '/value.test.cjs'], { cwd: root }).status
+    expect(run('a')).toBe(1)
+    const policy = await start('修复返回值错误并验证', 'normal', true)
+    function tool(id: string, name: string, args: object, data: object) {
+      session.append({ type: 'tool/call', data: { turn, step: 1, callId: id, name, arguments: JSON.stringify(args) } })
+      session.append({ type: 'tool/result', data: { turn, step: 1, message: {
+        role: 'user', toolCallId: id, isError: false, content: JSON.stringify(data),
+      } } })
+    }
+    const path = 'packages/a/value.cjs'
+    await writeFile(join(root, path), 'module.exports = 1')
+    tool('edit', 'edit', { path }, {})
+    const check = (pkg: string) => {
+      const exitCode = run(pkg)
+      expect(exitCode).toBe(0)
+      tool(pkg, 'shell', { command: 'node --test packages/' + pkg + '/value.test.cjs' }, { kind: 'foreground', exitCode })
+    }
+    check('b')
+    const repair = await policy!.requestNextStep(1)
+    expect(session.events().find(e => e.type === 'task/evaluated')?.data).toMatchObject({ status: 'unverified', failure: 'missing' })
+    expect(repair).toBe(true)
+    expect(taskPrompt(session.events())).toContain('npm --prefix packages/a test')
+    check('a')
+    expect(await policy!.requestNextStep(2)).toBe(false)
+    expect(progress()?.status).toBe('passed')
+  })
   it('将多个文件目标、约束和命令分别记录，按项给出结果', async () => {
     const policy = await start('修改 a.ts，更新 b.ts，保持接口兼容，运行 pnpm test')
     expect(progress()).toMatchObject({
@@ -312,6 +631,23 @@ describe('自主任务交付', () => {
     await policy!.requestNextStep(1)
     expect(progress()).toMatchObject({ status: 'failed', failure: 'missing',
       results: [{ status: 'unverified' }, { status: 'unverified' }, { status: 'failed' }] })
+  })
+
+  it('完成后验证不构成额外交付项，检查脚本可取证但不扩张仅测试权限', async () => {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ scripts: { verify: 'custom', check: 'local' } }))
+    expect(await discoverChecks(root)).toEqual(['npm run verify', 'npm run check'])
+    await start('修复丢失标记的问题，自行定位相关模块和测试入口，完成后验证。运行 node --test 并确认结果。')
+    expect(progress()?.deliverables).toEqual(['修复丢失标记的问题'])
+    expect(progress()?.checks).toEqual([{ kind: 'commandSucceeded', command: 'node --test' }])
+    end()
+    const tests = await start('只运行测试')
+    for (const command of ['npm run verify', 'node scripts/check.mjs']) {
+      expect(isTaskCheckCommand(command)).toBe(true)
+      expect(tests!.beforeTool!({ name: 'shell', callId: 'check', arguments: JSON.stringify({ command }) })).toContain('只读')
+    }
+    for (const cmd of ['npm run verify && echo ok', 'node scripts/../check.mjs', 'node scripts/release.mjs']) {
+      expect(isTaskCheckCommand(cmd)).toBe(false)
+    }
   })
 
   it('不从配置中复制或执行脚本内容', async () => {

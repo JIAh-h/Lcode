@@ -111,6 +111,10 @@
 .task-progress-panel progress { display: block; margin: 10px 0; width: 100%; height: 6px; accent-color: var(--accent); }
 .task-progress-panel h4 { font-size: 12px; margin-top: 12px; }
 .task-progress-panel li { margin-block: 3px; }
+.task-progress-panel .task-deliverables { margin: 6px 0 0; padding-inline-start: 19px; }
+.task-progress-panel .task-deliverables li { margin-block: 8px; color: var(--text-primary); }
+.task-deliverable-evidence { display: flex; flex-wrap: wrap; gap: 3px 8px; margin-top: 3px; color: var(--text-muted); font-size: 12px; }
+.task-deliverable-evidence code { min-width: 0; overflow-wrap: anywhere; }
 .cinbar .send { width: 33px; height: 33px; display: grid; place-items: center; flex: none; }
 .cinbar .send:not(.stop) { background: var(--accent); color: var(--accent-fg); }
 .cinbar .send:disabled { background: var(--bg-inset); color: var(--quiet); opacity: 1; }

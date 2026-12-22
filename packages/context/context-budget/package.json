@@ -1,6 +1,6 @@
 {
   "name": "@lcode/context-budget",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "上下文 token 测量 provider（供应商 usage 基线 + 增量估算）",
   "type": "module",
   "private": true,

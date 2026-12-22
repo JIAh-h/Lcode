@@ -1,4 +1,5 @@
 import { isTaskCheckCommand } from '@lcode/session'
+import { normalizePath } from '@lcode/util'
 import type { SessionEvent, TaskSpec } from '@lcode/session'
 import { parseRecord, pluginChecks } from './evidence.ts'
 
@@ -27,12 +28,27 @@ export function testOnly(goal: string) {
   return /^(?:请|帮我|仅|只|直接|运行|执行|跑一下|跑|\s)*(?:测试|回归测试|单元测试|run tests)[。！! ]*$/i.test(goal)
 }
 
+const fileAction = /^((?:(?:请|帮我|给我|先|再|并)\s*)*(?:创建|新增|新建|生成|修改|更新|修复|编辑|重构))\s*(.+)$/
+const target = /^[`"“]?([\w.-]+(?:[\\/][\w.-]+)*\.[a-z0-9]+)[`"”]?$/i
+
+// 仅拆分明确的并列文件名，不把“修改 a.ts 和相关逻辑”里的自由文本猜成路径。
+function expandTargets(clause: string) {
+  const match = fileAction.exec(clause)
+  if (!match) return [clause]
+  const names = match[2]!.split(/\s*(?:、|和|与|及)\s*/)
+  return names.length > 1 && names.every(name => target.test(name))
+    ? names.map(name => match[1] + ' ' + name) : [clause]
+}
+
 export function automaticSpec(goal: string): TaskSpec {
-  const clauses = goal.split(/[，,；;。\n]|然后|并且|同时|并(?=更新|修改|添加|修复|补|运行|执行)/).map(s => s.trim()).filter(Boolean)
+  const clauses = goal.replace(/然后\s*(?=创建|新增|新建|生成|修改|更新|修复|编辑|重构|优化|实现|补充)/g, '，再')
+    .split(/[，,；;。\n]|然后|并且|同时|并(?=更新|修改|添加|修复|补|运行|执行|确认结果)/)
+    .map(s => s.trim()).filter(Boolean).flatMap(expandTargets)
   const constraints = clauses.filter(s => /^(?:不要|不许|不得|不能|禁止|避免|保留|保持|只允许|只能|仅限|不新增|不增加|不改)/.test(s))
   const deliverables: string[] = []
   for (const clause of clauses) {
-    if (constraints.includes(clause) || !action.test(clause) || /^(?:运行|执行|跑)/.test(clause)) continue
+    if (constraints.includes(clause) || !action.test(clause) ||
+        /^(?:再|先)?(?:运行|执行|跑|完成后(?:自行)?(?:验证|检查|测试|回归)$)/.test(clause)) continue
     const last = deliverables.at(-1)
     // “修改 a.ts，实现函数…”及其输入输出描述属于同一项，第二个文件目标仍单独验收。
     if (last && !/[\w-]+\.[a-zA-Z0-9]+/.test(clause) &&
@@ -43,22 +59,31 @@ export function automaticSpec(goal: string): TaskSpec {
   }
   if (!deliverables.length) deliverables.push(goal)
   const checks: TaskSpec['checks'][number][] = []
-  for (const clause of deliverables) {
-    const match = /^(?:(?:请|帮我|给我|再|并)\s*)*(?:创建|新增|新建|生成|修改|更新|修复|编辑|重构)\s*[`"“]?([\w.-]+(?:\/[\w.-]+)*\.[a-z0-9]+)(?=$|[\s`"”])/i.exec(clause)
-    if (match && !match[1]!.split('/').includes('..')) checks.push({ kind: 'fileChanged', path: match[1]! })
-  }
+  const seen = new Set<string>()
+  const deliverablePlan = deliverables.map((clause, i) => {
+    const order = i > 0 && /^再/.test(clause) ? { after: i - 1 } : {}
+    const first = fileAction.exec(clause)?.[2]?.split(/\s+/)[0]
+    const name = first && target.exec(first)?.[1]
+    if (!name) return order
+    const path = normalizePath(name)
+    if (path.split('/').includes('..') || seen.has(path)) return order
+    seen.add(path)
+    checks.push({ kind: 'fileChanged', path })
+    return { ...order, check: checks.length - 1 }
+  })
   for (const clause of clauses) {
     const cmd = /^(?:请|帮我|再|并|使用)*\s*(?:执行|运行|跑一下)\s*[`"]?([a-z][\w ./@=-]*)[`"]?$/i.exec(clause)?.[1]?.trim()
     if (cmd && isTaskCheckCommand(cmd)) checks.push({ kind: 'commandSucceeded', command: cmd })
   }
   const repair = !testOnly(goal) && intent(goal) === 'work' && !/不要重试|不要修复|不自动修复|禁止重试|只跑一次|提交|推送|部署|发布|删除|commit|push|deploy|release/i.test(goal)
-  return { goal, automatic: true, repairOnce: repair, constraints, todos: [], checks, deliverables }
+  return { goal, automatic: true, repairOnce: repair, constraints, todos: [], checks, deliverables, deliverablePlan }
 }
 
 // 由主模型选择检查，系统识别计划与调用中的常见测试命令。拒绝复合命令和自由脚本。
 export function isTestCall(raw: string) {
   const { command } = parseRecord(raw)
-  return isTaskCheckCommand(command) && !/^(?:pnpm|npm|yarn) (?:run )?(?:build|check|lint|typecheck)\b/.test(command)
+  // 识别已执行的项目检查不等于允许在仅测试或自动修复阶段执行任意仓库脚本。
+  return isTaskCheckCommand(command) && !/^(?:node scripts\/|(?:pnpm|npm|yarn) (?:run )?(?:build|check|lint|typecheck|verify)\b)/.test(command)
 }
 
 export function observedTests(events: readonly SessionEvent[], root?: string) {

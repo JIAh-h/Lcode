@@ -432,7 +432,7 @@ export async function createAgentRuntime(options: AgentRuntimeOptions = {}): Pro
        * 但工具一个都没注册）。
        */
       await host.initialize()
-      return host as unknown as import('@lcode/plugin-host').PluginHostClient
+      return host
     },
   })
   const pluginLifecycleService = new InstalledPluginLifecycleService(pluginLifecycle, pluginRegistry, new StudioHost(services.home))
@@ -801,6 +801,9 @@ function mountPolicyBundle(options: AgentRuntimeOptions, services: DesktopServic
   const unregisterInjectTool = ctx.get('tools').register(createInjectWorkerTool(ctx))
   const unregisterListWorkersTool = ctx.get('tools').register(createListWorkersTool(ctx))
   const unregisterReportTool = ctx.get('tools').register(createReportToRouterTool(ctx))
+  // 先走不可由审批覆盖的角色和计划限制，再做风险判定和一次性授权。
+  const planMode = createPlanModeService({ ctx, getSession: (id) => sessions.sessionServiceFor(id), systemPrompt: ctx.get('systemPrompt'), tools: ctx.get('tools'), ...(options.approval === undefined ? {} : { approval: options.approval }) })
+  const unregisterPlan = ctx.set('planMode', planMode)
   const uninstallPolicy = installPolicyHook({
     ctx,
     ...(options.approval === undefined ? {} : { approval: options.approval }),
@@ -834,8 +837,6 @@ function mountPolicyBundle(options: AgentRuntimeOptions, services: DesktopServic
       skillsRoot(services.home),
     ],
   })
-  const planMode = createPlanModeService({ ctx, getSession: (id) => sessions.sessionServiceFor(id), systemPrompt: ctx.get('systemPrompt'), tools: ctx.get('tools'), ...(options.approval === undefined ? {} : { approval: options.approval }) })
-  const unregisterPlan = ctx.set('planMode', planMode)
   /*
    * Watchdog（docs/26 §8）：只通知，不派发、不接管、不自动重试。
    *

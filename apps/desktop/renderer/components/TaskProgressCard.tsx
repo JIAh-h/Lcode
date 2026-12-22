@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { TaskProgress, WorkerCheck } from '@lcode/session'
+import { deriveDeliverables } from '@lcode/session'
 import { t } from '../i18n/index.ts'
 
 const STATUS_LABELS: Record<TaskProgress['status'], string> = {
@@ -71,6 +72,7 @@ export function TaskProgressCard({ task, continueDisabled, onContinue }: {
     }
   }, [])
   const done = task.todos.filter(todo => todo.status === 'done').length
+  const items = deriveDeliverables(task)
   const label = task.status === 'running' && task.phase ? PHASE_LABELS[task.phase]
     : task.automatic && task.status === 'passed' ? '已执行的检查通过' : STATUS_LABELS[task.status]
   const title = task.goal || t('任务定义无效')
@@ -92,11 +94,28 @@ export function TaskProgressCard({ task, continueDisabled, onContinue }: {
           {task.usage.incomplete && ' · ' + t('用量不完整')}</p>}
         {task.budget && <p>{t('任务预算')} · {task.budget.seconds} s · {task.budget.tokens} tokens
           {task.budget.cost !== undefined && ' · ' + t('费用上限') + ' ' + task.budget.cost}</p>}
-        {task.deliverables && task.deliverables.length > 1 && <TaskNotes title="交付项" notes={task.deliverables} />}
+        {items.length > 1 && <section>
+          <h4>{t('交付项')}</h4>
+          <ol className="task-deliverables">
+            {items.map(({ text, after, status, path }, i) => (
+              <li key={i}>
+                <div>{text}</div>
+                <div className="task-deliverable-evidence">
+                  {after !== undefined && <span>{t('接在第 {n} 项之后', { n: after + 1 })}</span>}
+                  <b className={'task-progress-' + status}>{t(!path ? '待独立核实' : status === 'passed'
+                    ? '已确认文件变更' : status === 'failed' ? '文件检查未通过' : '待检查文件')}</b>
+                  {path && <code>{path}</code>}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>}
         {task.suggestions?.length && !task.checks.length ? <TaskNotes title="可选项目检查" notes={task.suggestions} /> : null}
         {task.todos.length > 0 && <progress value={done} max={task.todos.length} aria-label={t('任务清单')} />}
         {task.repairs > 0 ? <p>{t('已尝试修复 {n} 次', { n: task.repairs })}</p> : null}
         <TaskNotes title="验收说明" notes={task.reasons} translate />
+        {task.protectedPaths?.length ? <TaskNotes title="续跑保护" notes={task.protectedPaths} /> : null}
+        {task.regressions?.length ? <TaskNotes title="修改前失败，修改后通过" notes={task.regressions} /> : null}
         <TaskNotes title="需要核对" notes={task.warnings} translate />
         {task.todos.length > 0 ? (
           <section>

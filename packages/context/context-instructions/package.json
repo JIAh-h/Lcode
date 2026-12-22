@@ -1,6 +1,6 @@
 {
   "name": "@lcode/context-instructions",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "指令上下文",
   "type": "module",
   "private": true,

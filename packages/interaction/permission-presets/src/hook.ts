@@ -125,6 +125,8 @@ export function installPolicyHook(options: PolicyHookOptions): () => void {
     payload: { call: ToolCall; intent?: ToolActionIntent; scope?: unknown; signal?: AbortSignal; deny?: string },
     next: () => Promise<unknown>,
   ): Promise<unknown> => {
+    // 保留上游拒绝原因，不能再弹窗、记允许审计或签发文件许可。
+    if (payload.deny !== undefined) return next()
     // 工具没申报意图 = 它声明自己无外部副作用（如纯计算的 todo_write）→ 放行
     if (payload.intent === undefined) return next()
 
@@ -142,6 +144,25 @@ export function installPolicyHook(options: PolicyHookOptions): () => void {
     const workspace = workspaceOf(sessionId)
     const preset = presets.get()
     const knobs = knobsOf(preset)
+    if (payload.intent.unisolated) {
+      const mechanism = payload.intent.unisolated === 'mcp' ? 'MCP 本机进程' : 'SDK 1 进程内插件'
+      const session = options.getSession(sessionId)
+      const allowed = () => workspace !== undefined && workspaceOf(sessionId) === workspace &&
+        options.workspaceTrust?.isTrusted(workspace) === true && presets.get() !== '只读'
+      if (!session || !allowed()) {
+        payload.deny = mechanism + ' 的操作范围无法隔离，仅可在已信任的工作区和非只读预设下申请调用。'
+        return next()
+      }
+      const reason = mechanism + ' 没有系统级沙箱约束，可能访问工作区外的文件、网络和环境变量。仅在信任来源和本次操作时允许。'
+      const result = await requestApproval({
+        approval, call: payload.call, intent: payload.intent, session, signal: payload.signal,
+        basis: { source: 'preset', presetName: preset, reason },
+        impact: { sandbox: { status: 'degraded', mechanism, reason } },
+      })
+      if (result !== 'allowed-once') payload.deny = denyReason(result)
+      else if (payload.signal?.aborted || !allowed()) payload.deny = '审批期间操作已取消或权限已变化，请重新核对。'
+      return next()
+    }
     // 未选择项目与会话失效是两种状态。只为已打开会话的本机查询提供起点，
     // 不把用户目录设为可信项目，也不扩展文件写入、终端或插件的授权。
     const local = workspace === undefined && knobs.sandboxMode === 'danger-full-access'

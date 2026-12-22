@@ -8,7 +8,7 @@ import { PLUGIN_MANIFEST_SCHEMA, parsePluginManifest } from '@lcode/plugin-manif
 import { createSystemPromptService } from '@lcode/system-prompt'
 import { InMemoryToolRegistry } from '@lcode/tools'
 import { createLocalSubprocess } from '@lcode/subprocess-local'
-import { createPluginHost } from './index.ts'
+import { createInProcessPluginHost, createPluginHost } from './index.ts'
 import { InstalledPluginLifecycleService, PluginLifecycleManager, type PluginLifecycleTarget } from './lifecycle.ts'
 
 const runnerPath = fileURLToPath(new URL('./utility-runner.mjs', import.meta.url))
@@ -28,6 +28,45 @@ const manifest = parsePluginManifest({
 })
 
 describe('PluginLifecycleManager', () => {
+  it('进程内同名事件分别调用，透传卡片和取消信号，不能截断中间件', async () => {
+    await withPlugin(`
+      export async function activate(ctx) {
+        const events = []
+        await ctx.on('demo/one', () => events.push('A'))
+        await ctx.on('demo/one', () => events.push('B'))
+        await ctx.registerTool({ name: 'demo/status', card: 'read', description: 'status',
+          inputSchema: { type: 'object', properties: {} } }, async (_, call) =>
+          ({ events, cancellable: call.signal instanceof AbortSignal }))
+      }`, async target => {
+      const context = createContext()
+      const tools = new InMemoryToolRegistry(context)
+      const manager = new PluginLifecycleManager({
+        context, tools: () => tools, systemPrompt: () => createSystemPromptService(tools),
+        startHost: async ({ target, onRequest }) => {
+          const host = createInProcessPluginHost({ ...target, workspace: { root: process.cwd(), trusted: true }, onRequest })
+          await host.initialize()
+          return host
+        },
+      })
+      try {
+        await manager.activate(target)
+        expect(tools.card('demo/status')).toBe('read')
+        await context.events.emit('demo/one', {})
+        expect(await context.events.waterfall('demo/one', {}, undefined, async () => 'next')).toBe('next')
+        let intent
+        context.on('tools/pre-execute', (async (payload: { intent?: unknown }, next: () => Promise<unknown>) => {
+          intent = payload.intent
+          return next()
+        }) as never)
+        const result = await tools.execute({ callId: 'call', name: 'demo/status', arguments: '{}' },
+          { signal: new AbortController().signal })
+        expect(result).toMatchObject({ ok: true, value: { events: ['A', 'B'], cancellable: true } })
+        expect(intent).toMatchObject({ unisolated: 'sdk1' })
+      } finally {
+        await manager.dispose()
+      }
+    })
+  })
   it('activates a verified entry, then reverses tools, prompt sections, listeners and host on deactivation', async () => {
     await withPlugin(pluginSource, async (target) => {
       const h = harness()

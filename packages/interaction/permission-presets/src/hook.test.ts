@@ -53,6 +53,8 @@ function harness(opts: {
   workspaceRoot?: string
   /** 模拟「最近任务」这类没有选工作区的会话 */
   noWorkspace?: boolean
+  trusted?: boolean
+  onAsk?: () => void
   trustedWriteRoots?: readonly string[]
   sandbox?: SandboxService
   withMutationAuthority?: boolean
@@ -166,7 +168,7 @@ function harness(opts: {
   })
 
   const channel: ApprovalChannel | undefined =
-    opts.hasChannel === false ? undefined : { ask: async () => { askCount += 1; return opts.answer ?? 'allowed-once' } }
+    opts.hasChannel === false ? undefined : { ask: async () => { askCount += 1; opts.onAsk?.(); return opts.answer ?? 'allowed-once' } }
   const approval =
     channel === undefined ? undefined : createApprovalService({ channel })
 
@@ -176,6 +178,7 @@ function harness(opts: {
     presets,
     ...(opts.sandbox === undefined ? {} : { sandbox: opts.sandbox }),
     workspaceOf: () => (opts.noWorkspace === true ? undefined : (opts.workspaceRoot ?? ROOT)),
+    workspaceTrust: { isTrusted: () => opts.trusted ?? true, list: () => [], setTrusted: () => {} },
     getSession: () => session,
     ...(opts.trustedWriteRoots === undefined ? {} : { trustedWriteRoots: opts.trustedWriteRoots }),
     ...(opts.withMutationAuthority === true
@@ -254,6 +257,43 @@ function run(h: Harness, name: string, args: unknown, sessionId = 'sess_1'): Pro
   const call: ToolCall = { callId: 'c1', name, arguments: JSON.stringify(args) }
   return h.tools.execute(call, { signal: new AbortController().signal, scope: { sessionId } })
 }
+
+describe.each(['mcp', 'sdk1'] as const)('%s 未隔离的第三方工具', unisolated => {
+  const setup = (opts: Parameters<typeof harness>[0]) => {
+    const h = harness(opts)
+    h.tools.register({
+      name: 'external', description: '外部工具', inputSchema: { type: 'object', properties: {} },
+      describeAction: () => ({ summary: '调用第三方工具', unisolated }),
+      execute: () => { h.executed.push('external'); return true },
+    })
+    return h
+  }
+  it('只读、缺工作区和未信任时不弹窗，拒绝调用', async () => {
+    for (const opt of [{ preset: '只读' as const }, { noWorkspace: true }, { trusted: false }]) {
+      const h = setup(opt)
+      expect((await run(h, 'external', {})).ok).toBe(false)
+      expect(h.executed).toEqual([])
+      expect(h.askCount).toBe(0)
+    }
+  })
+  it('无通道、拒绝以及等待期间撤回信任都不会运行', async () => {
+    const opts = { trusted: true, onAsk: () => { opts.trusted = false } }
+    for (const opt of [{ hasChannel: false }, { answer: 'rejected' as const }, opts]) {
+      const h = setup(opt)
+      expect((await run(h, 'external', {})).ok).toBe(false)
+      expect(h.executed).toEqual([])
+    }
+  })
+  it('一次确认只允许本次调用，完全访问同样提示', async () => {
+    const h = setup({})
+    expect((await run(h, 'external', {})).ok).toBe(true)
+    await h.setPreset('完全访问')
+    expect((await run(h, 'external', {})).ok).toBe(true)
+    expect(h.executed).toHaveLength(2)
+    expect(h.askCount).toBe(2)
+    expect(JSON.stringify(h.events)).toContain('没有系统级沙箱约束')
+  })
+})
 
 describe('工作区内写：「标准」档放行，且**真的执行了**', () => {
   it('allow → 工具体执行', async () => {

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/orchestration",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Lcode 能力层接口：跨会话编排（Router / Worker，26 §4）",
   "type": "module",
   "private": true,

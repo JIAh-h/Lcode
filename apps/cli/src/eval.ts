@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -93,6 +93,7 @@ interface EvalOptions {
   readonly home: string
   readonly model?: string | undefined
   readonly dryRun: boolean
+  readonly sandboxNode: boolean
   readonly keep: boolean
   readonly out?: string | undefined
   readonly verbose: boolean
@@ -173,6 +174,14 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
         writeFileSync(join(workspace, 'solution.mjs'), 'export function solve(...args) { throw new Error("TODO") }\n')
         writeCases(workspace, 'public.test.mjs', [example.example])
       } else cpSync(join(task.dir, 'fixture'), workspace, { recursive: true })
+      if (options.sandboxNode) {
+        // 仅为评测临时目录提供独立运行时，不给沙箱增加全局 Node 目录读权限。
+        mkdirSync(join(workspace, '.eval-runtime'))
+        copyFileSync(process.execPath, join(workspace, '.eval-runtime', 'node.exe'))
+        writeFileSync(join(workspace, 'node.cmd'),
+          '@"%~dp0.eval-runtime\\node.exe" --preserve-symlinks --preserve-symlinks-main --experimental-test-isolation=none %*\r\n',
+          { flag: 'wx' })
+      }
       const started = Date.now()
       const counters = { cachedInput: 0, missingUsage: 0, missingCache: 0, requests: 0, checkFailures: [] as string[] }
       let reason = options.dryRun ? 'solution' : 'error'
@@ -238,7 +247,7 @@ export async function runEvalCommand(argv: readonly string[]): Promise<number> {
       mkdirSync(dirname(out), { recursive: true })
       const selectedModel = runtime?.ctx.get('agentDefaultModel').get()
       writeFileSync(out, JSON.stringify({
-        suite: suiteFingerprint(selected),
+        suite: suiteFingerprint(selected) + (options.sandboxNode ? ':sandbox-node-' + process.version : ''),
         startedAt: runId,
         model: options.dryRun ? 'reference' : selectedModel ? selectedModel.provider + '/' + selectedModel.model : options.model ?? 'unknown',
         dryRun: options.dryRun,
@@ -347,7 +356,7 @@ function runTest(
       settled = true
       resolveRun(run)
     }
-    const child = spawn(test.command, [...test.args], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(test.command === 'node' ? process.execPath : test.command, [...test.args], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const timer = setTimeout(() => {
       timedOut = true
       child.kill()
@@ -488,6 +497,7 @@ function parseEvalArgs(argv: readonly string[]): EvalOptions | 'help' {
   let home = resolveLcodeHome()
   let model: string | undefined
   let dryRun = false
+  let sandboxNode = false
   let keep = false
   let out: string | undefined
   let verbose = false
@@ -515,6 +525,10 @@ function parseEvalArgs(argv: readonly string[]): EvalOptions | 'help' {
       case '--dry-run':
         dryRun = true
         break
+      case '--sandbox-node':
+        if (process.platform !== 'win32') throw new Error('--sandbox-node 仅供 Windows 评测使用')
+        sandboxNode = true
+        break
       case '--keep':
         keep = true
         break
@@ -537,6 +551,7 @@ function parseEvalArgs(argv: readonly string[]): EvalOptions | 'help' {
     home,
     ...(model === undefined ? {} : { model }),
     dryRun,
+    sandboxNode,
     keep,
     ...(out === undefined ? {} : { out }),
     verbose,
@@ -554,6 +569,7 @@ const EVAL_USAGE = `编码评测集（真实模型；不属于 CI）
 
   --dry-run   不调用模型，把 solution/ 覆盖到 fixture 后跑 hidden 测试（验证题目本身）
   --keep      保留临时评测目录（含工作区与会话）
+  --sandbox-node  为 Windows 临时评测工作区复制独立 Node，避免依赖宿主的 PATH
 
 任务格式见 evals/coding/README.md。`
 

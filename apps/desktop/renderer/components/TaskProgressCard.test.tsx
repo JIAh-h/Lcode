@@ -72,6 +72,20 @@ it('逐项展示验收结论、时间和预估费用，支持指定修复次数'
 })
 
 describe('任务进度卡', () => {
+  it('仅标识文件证据，不把一条测试命令算作第二项的验收', () => {
+    const html = renderToStaticMarkup(<TaskProgressCard task={{
+      ...task, deliverables: ['修改报价', '再优化布局'], deliverablePlan: [{ check: 0 }, { after: 0 }],
+      protectedPaths: ['quote.ts'], regressions: ['node --test'],
+      results: [{ status: 'passed', reasons: [] }],
+    }} onContinue={() => {}} />)
+    expect(html).toContain('接在第 1 项之后')
+    expect(html).toContain('续跑保护')
+    expect(html).toContain('修改前失败，修改后通过')
+    expect(html).toContain('已确认文件变更')
+    expect(html).toContain('待独立核实')
+    expect(html).toContain('再优化布局')
+  })
+
   it('显示目标、完成进度、条件、证据、阻塞原因和修复次数', () => {
     const html = renderToStaticMarkup(<TaskProgressCard task={task} onContinue={() => {}} />)
     for (const phrase of [

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/preset",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Lcode 能力层接口：预设（agent 会话级插件组合，ctx.presets）",
   "type": "module",
   "private": true,

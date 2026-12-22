@@ -1,6 +1,6 @@
 {
   "name": "@lcode/llm-anthropic",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Anthropic 适配器",
   "type": "module",
   "private": true,
