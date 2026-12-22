@@ -10,6 +10,7 @@
     "build": "npm run build:renderer && npm run build:electron",
     "package:portable": "npm run build && node scripts/package-portable.mjs",
     "smoke:studio": "node scripts/smoke-studio.cjs",
+    "smoke:updater": "node scripts/smoke-updater.cjs",
     "smoke:portable": "node scripts/smoke-portable.mjs",
     "start": "node ../../scripts/start-desktop.mjs",
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.json --noEmit",

@@ -850,7 +850,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               {hasUpdate(appUpdate) && (
                 <button
                   className="ticon update-entry"
-                  title={t(appUpdate.canInstall ? '更新已就绪，查看详情' : '发现新版本，查看进度') + (appUpdate.version ? ` · v${appUpdate.version}` : '')}
+                  title={t(appUpdate.canInstall ? '更新已就绪，查看详情' : appUpdate.status === 'available'
+                    ? '有新版本可下载' : '发现新版本，查看进度') + (appUpdate.version ? ` · v${appUpdate.version}` : '')}
                   onClick={goSettingsSec('about')}
                 >
                   <Glyph name={appUpdate.canInstall ? 'restart' : 'download'} size={17} />

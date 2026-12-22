@@ -227,7 +227,8 @@ const api = {
   update: {
     state: (): Promise<unknown> => ipcRenderer.invoke('lcode:update.state'),
     check: (): Promise<unknown> => ipcRenderer.invoke('lcode:update.check'),
-    install: (): Promise<unknown> => ipcRenderer.invoke('lcode:update.install'),
+    download: (version: string): Promise<void> => ipcRenderer.invoke('lcode:update.download', version),
+    install: (version: string): Promise<void> => ipcRenderer.invoke('lcode:update.install', version),
     /** 订阅状态变化；返回取消订阅函数 */
     onState: (handler: (state: unknown) => void): (() => void) => {
       const listener = (_e: unknown, state: unknown): void => handler(state)

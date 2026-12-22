@@ -88,6 +88,10 @@ jobs:
       - name: 文档集校验
         run: pnpm check:docs
 
+      - name: 检查版本不下载，普通退出不安装
+        timeout-minutes: 5
+        run: pnpm --filter @lcode/desktop smoke:updater
+
       # ── 打包 ──
       - name: 打包安装器与便携版
         env:

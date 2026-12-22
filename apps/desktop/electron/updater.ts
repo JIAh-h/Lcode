@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { log } from './logger.ts'
 
@@ -31,7 +31,7 @@ import { log } from './logger.ts'
  * | 约束 | 做法 |
  * |---|---|
  * | 校验安装包 | `autoUpdater` 内建 sha512 校验（读 `latest.yml`），不通过就不装 |
- * | 不静默安装 | 下载完要用户点「重启并安装」；后台只下载 |
+ * | 用户决定更新 | 后台只检查版本。下载、重启安装分别由用户触发，正常退出不安装 |
  * | 开发态不更新 | `!app.isPackaged` 直接不启用——开发目录里没有安装器可比 |
  * | 便携版不更新 | 便携版没有卸载信息，`quitAndInstall` 会失败；只对安装器版启用 |
  * | 失败不弹窗 | 更新失败只写日志与状态栏提示，不打断用户当前任务 |
@@ -48,6 +48,7 @@ export type UpdateStatus =
   | 'not-available'
   | 'downloading'
   | 'downloaded'
+  | 'installing'
   | 'error'
 
 export interface UpdateState {
@@ -66,8 +67,8 @@ let state: UpdateState = { status: 'idle', canInstall: false }
 /** 主窗口引用：推送状态变化用。 */
 let mainWindowRef: (() => BrowserWindow | null) | null = null
 
-function setState(next: Partial<UpdateState>): void {
-  state = { ...state, ...next, canInstall: (next.status ?? state.status) === 'downloaded' }
+function setState(next: Omit<UpdateState, 'canInstall'>): void {
+  state = { ...next, canInstall: next.status === 'downloaded' }
   const win = mainWindowRef?.() ?? null
   if (win !== null && !win.isDestroyed()) {
     win.webContents.send('lcode:update.state', state)
@@ -138,12 +139,9 @@ export function initAutoUpdate(getMainWindow: () => BrowserWindow | null, startC
     log.info('update', '使用 GitHub Releases 更新源', { owner: feed.owner, repo: feed.repo, channel: feed.channel })
   }
 
-  /*
-   * 下载但不自动装：用户可能正在跑一个长任务，被强制重启会丢进度。
-   * 下载完成后通知，由用户决定何时重启。
-   */
-  autoUpdater.autoDownload = true
-  autoUpdater.autoInstallOnAppQuit = true
+  // 两个默认值均为 true。尤其是后者会在下载完成时注册退出安装回调。
+  autoUpdater.autoDownload = false
+  autoUpdater.autoInstallOnAppQuit = false
 
   autoUpdater.on('checking-for-update', () => {
     log.info('update', '正在检查更新')
@@ -161,12 +159,14 @@ export function initAutoUpdate(getMainWindow: () => BrowserWindow | null, startC
   })
 
   autoUpdater.on('download-progress', (progress) => {
+    if (state.status !== 'downloading') return
     const percent = Math.round(progress.percent)
     log.info('update', '下载中', { percent, transferred: progress.transferred, total: progress.total })
-    setState({ status: 'downloading', percent })
+    setState({ status: 'downloading', version: state.version, percent })
   })
 
   autoUpdater.on('update-downloaded', (info) => {
+    if (state.status !== 'downloading' || info.version !== state.version) return
     log.info('update', '下载完成，等待用户确认安装', { version: info.version })
     setState({ status: 'downloaded', version: info.version, percent: 100 })
   })
@@ -187,15 +187,14 @@ export function initAutoUpdate(getMainWindow: () => BrowserWindow | null, startC
      * 这时发网络请求只会让首屏变慢。用户也不会在打开应用的头 15 秒就关心更新。
      */
     setTimeout(() => {
-      void autoUpdater.checkForUpdates().catch((err: unknown) => {
-        log.warn('update', '检查更新失败', { error: err instanceof Error ? err.message : String(err) })
-      })
+      if (state.status === 'idle') void checkForUpdatesNow()
     }, 15_000)
   }
 }
 
 /** 手动触发一次检查（设置页按钮 / 菜单项）。 */
 export async function checkForUpdatesNow(): Promise<UpdateState> {
+  if (!['idle', 'error', 'not-available'].includes(state.status)) return state
   const gate = shouldEnable()
   if (!gate.enabled) {
     setState({ status: 'error', error: gate.reason })
@@ -211,23 +210,52 @@ export async function checkForUpdatesNow(): Promise<UpdateState> {
   return state
 }
 
-/** 重启并安装已下载的更新。只在 `downloaded` 状态下有效。 */
-export function quitAndInstallUpdate(): void {
-  if (state.status !== 'downloaded') {
-    log.warn('update', '没有可安装的更新', { status: state.status })
-    return
+async function downloadUpdate(version: string): Promise<void> {
+  if (!version || state.status !== 'available' || version !== state.version) return
+  setState({ status: 'downloading', version, percent: 0 })
+  try {
+    await autoUpdater.downloadUpdate()
+  } catch (err) {
+    setState({ status: 'error', error: err instanceof Error ? err.message : String(err) })
   }
-  log.info('update', '用户确认安装，重启中')
-  /*
-   * isSilent=false：让 NSIS 安装器显示进度；用户看到"正在更新"比黑屏等待安心。
-   * isForceRunAfter=true：装完自动把应用拉起来，否则用户要自己再点一次图标。
-   */
-  autoUpdater.quitAndInstall(false, true)
 }
 
-/** 注册 IPC：渲染层读状态、手动检查、确认安装。 */
+let confirming = false
+
+async function confirmInstall(win: BrowserWindow, version: string): Promise<void> {
+  if (confirming || !version || state.status !== 'downloaded' || version !== state.version) return
+  confirming = true
+  try {
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', title: 'Lcode', message: '现在重启并安装 Lcode v' + version + '？',
+      detail: '重启会中断正在运行的任务。选择稍后，关闭应用时也不会安装。',
+      buttons: ['稍后', '重启并安装'], defaultId: 0, cancelId: 0, noLink: true,
+    })
+    if (response !== 1 || win.isDestroyed() || state.status !== 'downloaded' || state.version !== version) return
+    setState({ status: 'installing', version })
+    log.info('update', '用户确认安装，重启中', { version })
+    autoUpdater.quitAndInstall(false, true)
+  } catch (err) {
+    setState({ status: 'error', error: err instanceof Error ? err.message : String(err) })
+  } finally {
+    confirming = false
+  }
+}
+
+function senderWindow(event: IpcMainInvokeEvent) {
+  const win = mainWindowRef?.()
+  if (win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame) return win
+}
+
+/** 读取状态和检查版本没有下载副作用。只有主窗口能请求下载和弹出安装确认。 */
 export function registerUpdateIpc(): void {
   ipcMain.handle('lcode:update.state', (): UpdateState => state)
   ipcMain.handle('lcode:update.check', async (): Promise<UpdateState> => checkForUpdatesNow())
-  ipcMain.handle('lcode:update.install', (_e: IpcMainInvokeEvent): void => quitAndInstallUpdate())
+  ipcMain.handle('lcode:update.download', (event, version: string) => {
+    if (senderWindow(event)) return downloadUpdate(version)
+  })
+  ipcMain.handle('lcode:update.install', (event, version: string) => {
+    const win = senderWindow(event)
+    if (win) return confirmInstall(win, version)
+  })
 }

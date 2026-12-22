@@ -81,7 +81,6 @@ function GeneralSection() {
               </div>
             </div>
           </div>
-          <SwitchRow label="自动检查更新" desc="每周在后台检查新版本，仅提示，不自动安装" init />
           <SwitchRow label="崩溃后自动恢复" desc="下次启动时恢复中断的对话并显著标注补记" init />
         </div>
         <div className="sect">
@@ -1745,11 +1744,12 @@ function TrustSection() {
 const UPDATE_STATUS_TEXT: Record<UpdateState['status'], string> = {
   idle: '尚未检查',
   checking: '正在检查更新…',
-  available: '发现新版本，正在下载',
+  available: '有新版本可下载',
   'not-available': '已是最新版本',
   downloading: '正在下载更新…',
-  downloaded: '更新已下载，重启后安装',
-  error: '检查更新失败',
+  downloaded: '已下载，等待确认安装',
+  installing: '正在重启并安装…',
+  error: '更新失败',
 }
 
 /**
@@ -1757,12 +1757,12 @@ const UPDATE_STATUS_TEXT: Record<UpdateState['status'], string> = {
  *
  * **为什么更新状态不自动弹窗**：更新不影响用户当前能做的事——应用照常运行。
  * 主动弹窗只会打断正在进行的任务；这里给一个安静的状态 + 手动按钮。
- * 只有「重启并安装」需要用户明确点，因为那会真的关掉应用。
+ * 检查、下载和重启安装是三个独立动作，关闭应用不触发安装。
  */
 function AboutSection() {
   const state = useContext(UpdateContext)
   const [pending, setPending] = useState(false)
-  const checking = pending || state.status === 'checking'
+  const checking = state.status === 'checking'
 
   const check = async (): Promise<void> => {
     const api = window.lcode?.update
@@ -1777,8 +1777,17 @@ function AboutSection() {
     }
   }
 
-  const install = (): void => {
-    void window.lcode?.update?.install().catch(() => toast(t('安装更新失败')))
+  const request = async (action: 'download' | 'install'): Promise<void> => {
+    const api = window.lcode?.update
+    if (!api || !state.version || pending) return
+    setPending(true)
+    try {
+      await api[action](state.version)
+    } catch {
+      toast(t(action === 'download' ? '下载更新失败' : '安装更新失败'))
+    } finally {
+      setPending(false)
+    }
   }
 
   const percent = state.percent ?? 0
@@ -1786,7 +1795,7 @@ function AboutSection() {
   return (
     <>
       <h2>{t('关于与更新')}</h2>
-      <div className="sub">{t('Lcode 会自动检查新版本；下载完成后由你决定何时重启安装。')}</div>
+      <div className="sub">{t('Lcode 只自动检查版本。下载和安装由你决定，关闭应用不会安装更新。')}</div>
 
       <div className="sect">
         <div className="sh2">{t('版本信息')}</div>
@@ -1819,13 +1828,19 @@ function AboutSection() {
           <button
             className={hasUpdate(state) ? 'btn' : 'btn primary'}
             onClick={() => void check()}
-            disabled={checking || hasUpdate(state) || !window.lcode?.update}
+            disabled={pending || checking || hasUpdate(state) || state.status === 'installing' || !window.lcode?.update}
           >
             <Glyph name="refresh" size={16} />
             {checking ? t('检查中…') : t('检查更新')}
           </button>
+          {state.status === 'available' ? (
+            <button className="btn primary" disabled={pending} onClick={() => void request('download')}>
+              <Glyph name="download" size={16} />
+              {t('下载更新')}
+            </button>
+          ) : null}
           {state.canInstall ? (
-            <button className="btn primary" onClick={install}>
+            <button className="btn primary" disabled={pending} onClick={() => void request('install')}>
               <Glyph name="restart" size={16} />
               {t('重启并安装')}
             </button>
@@ -1836,7 +1851,7 @@ function AboutSection() {
       <div className="warnrow" style={{ marginTop: 16 }}>
         <span className="wt">{t('说明')}</span>
         <span>
-          {t('自动更新只在安装器版本可用；便携版与开发态需要手动下载新版本。')}
+          {t('应用内更新仅适用于安装版。便携版和开发版需手动下载新版本。')}
         </span>
       </div>
     </>

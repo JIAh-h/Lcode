@@ -1,7 +1,7 @@
 import { createContext, useEffect, useState } from 'react'
 
 export interface UpdateState {
-  readonly status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+  readonly status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'installing' | 'error'
   readonly version?: string
   readonly percent?: number
   readonly error?: string
