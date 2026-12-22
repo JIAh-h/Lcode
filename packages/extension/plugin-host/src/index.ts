@@ -14,6 +14,7 @@ import type { SpawnedProcess, SubprocessService } from '@lcode/subprocess'
 import { ERROR_CODES, LcodeErrorImpl, isLcodeError, type ErrorCode } from '@lcode/util'
 
 export * from './lifecycle.js'
+export * from './studio.ts'
 
 /**
  * Trusted bootstrap owned by this package, never supplied by a plugin manifest.

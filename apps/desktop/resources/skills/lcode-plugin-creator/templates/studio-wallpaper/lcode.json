@@ -1,0 +1,24 @@
+{
+  "$schema": "https://lcode.dev/schema/plugin-1.json",
+  "id": "demo.wallpaper",
+  "name": "动态壁纸",
+  "version": "1.0.0",
+  "engines": {
+    "lcode": ">=0.1.5 <0.2.0"
+  },
+  "entry": "./index.js",
+  "permissions": {},
+  "contributes": {
+    "studio": {
+      "sdk": 2,
+      "slots": [
+        "theme",
+        "settings.section",
+        "sidebar.bottom"
+      ],
+      "grants": [
+        "media"
+      ]
+    }
+  }
+}

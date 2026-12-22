@@ -12,6 +12,14 @@ const base = {
 };
 
 describe("parsePluginManifest", () => {
+  it("清单版本写错时给出准确的 schema，避免创作时反复猜测", () => {
+    expect(() => parsePluginManifest({ ...base, $schema: "plugin-v2" })).toThrow(PLUGIN_MANIFEST_SCHEMA);
+  });
+
+  it.each(["notify", "storage"])("权限 %s 错放到 permissions 时给出正确位置", (key) => {
+    expect(() => parsePluginManifest({ ...base, permissions: { [key]: true } })).toThrow("contributes.studio.grants");
+  });
+
   it("规范化省略的权限与贡献为零能力", () => {
     expect(parsePluginManifest(base)).toMatchObject({
       permissions: {},

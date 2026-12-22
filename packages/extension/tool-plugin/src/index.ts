@@ -1,4 +1,3 @@
-import type { PluginInfo } from '@lcode/plugin-registry'
 import type { ToolDefinition } from '@lcode/tools'
 
 /**
@@ -24,11 +23,8 @@ import type { ToolDefinition } from '@lcode/tools'
 export interface PluginInstallDeps {
   /** 安装并返回结果；由 runtime 注入，内部走 registry.install */
   readonly install: (path: string) => Promise<{ readonly id: string; readonly version: string; readonly hash: string }>
-  /** 已安装清单，用于"装完确认"与重名提示 */
-  readonly list: () => readonly PluginInfo[]
-  /** 当前会话的工作区；无工作区时用于把相对路径解析到 home 下 */
-  readonly workspaceOf: (sessionId: string) => string | undefined
-  readonly home: string
+  readonly offerActivation?: (ref: { id: string; version: string; hash: string }) => Promise<boolean>
+  readonly resolvePath: (sessionId: string | undefined, path: string) => string
 }
 
 export function createPluginInstallTool(deps: PluginInstallDeps): ToolDefinition {
@@ -38,7 +34,7 @@ export function createPluginInstallTool(deps: PluginInstallDeps): ToolDefinition
       '把**已经写好**的插件目录安装进 Lcode，使其可被启用与加载。\n' +
       '插件目录必须包含 `lcode.json`（清单）、`package.json`（含 "type": "module"）与清单里 `entry` 指向的入口文件。\n' +
       '安装会校验这些文件并复制一份快照——**直接往 `~/.lcode/plugins/` 里写文件是无效的**，必须经过本工具。\n' +
-      '安装成功后还需要启用（`plugin_activate`）才能加载。',
+      'SDK 2 可在用户确认后启用。旧版需用户在设置中手动启用。',
     card: 'generic',
     timeoutMs: 60_000,
     inputSchema: {
@@ -50,61 +46,34 @@ export function createPluginInstallTool(deps: PluginInstallDeps): ToolDefinition
         },
         activate: {
           type: 'boolean',
-          description: '安装后立即启用（默认 true）',
+          description: '安装后请求用户确认启用（默认 true）',
         },
       },
       required: ['path'],
     },
     describeAction: (parsed) => {
       const p = parsed as { path?: string }
-      /*
-       * **不声明 paths**（docs/30 §6）。
-       *
-       * 声明了就会进工作区边界判定：无工作区会话里"边界未知"必须按最保守
-       * 处理 → ET-DENIED，而安装插件本来就是往**应用自己的目录**里写，
-       * 与工作区边界无关（实测踩过：加上 paths 后整条链路直接拒绝）。
-       *
-       * 真正的写权限由安装器自己保证：它只写 `~/.lcode/plugins/` 下的快照，
-       * 源目录只读。
-       */
-      return { summary: `安装插件：${p.path ?? ''}` }
+      return { summary: `安装插件：${p.path ?? ''}`, paths: p.path ? [{ path: p.path, mode: 'read' }] : [] }
     },
     execute: async (call, opts) => {
       const p = call.parsed as { path?: unknown; activate?: unknown }
       const raw = typeof p.path === 'string' ? p.path.trim() : ''
       if (raw === '') {
-        return { ok: false, error: { code: 'EC-INVALID_PARAMS', message: 'path 不能为空' } }
+        throw Error('path 不能为空')
       }
       // 相对路径按会话工作区解析；无工作区就按 home 解析（模型可能写在 home 下的临时目录）
       const sessionId = typeof opts.scope === 'object' && opts.scope !== null
         ? (opts.scope as { readonly sessionId?: unknown }).sessionId
         : undefined
-      const base = (typeof sessionId === 'string' ? deps.workspaceOf(sessionId) : undefined) ?? deps.home
-      const resolved = /^[A-Za-z]:[\\/]|^\//.test(raw) ? raw : `${base}/${raw}`
+      const resolved = deps.resolvePath(typeof sessionId === 'string' ? sessionId : undefined, raw)
 
-      try {
-        const result = await deps.install(resolved)
-        return {
-          ok: true,
-          value: {
-            installed: { id: result.id, version: result.version },
-            path: resolved,
-            next:
-              p.activate === false
-                ? '已安装但未启用。用户可在「设置 → 插件」里启用，或让我继续启用。'
-                : '已安装。请在「设置 → 插件」确认状态为可用。',
-          },
-        }
-      } catch (error) {
-        // 安装器的报错已经写明具体原因（manifest 非法 / 入口缺失 / 版本不兼容），
-        // 原样透出，模型才改得对。
-        return {
-          ok: false,
-          error: {
-            code: 'EC-VALIDATION_FAILED',
-            message: `插件安装失败：${error instanceof Error ? error.message : String(error)}`,
-          },
-        }
+      const result = await deps.install(resolved)
+      const enabled = p.activate !== false && await deps.offerActivation?.(result) === true
+      return {
+        installed: { id: result.id, version: result.version },
+        path: resolved,
+        enabled,
+        next: enabled ? '已启用。请验证实际界面与操作。' : '已安装，尚未启用。可在设置的插件页预览并启用。',
       }
     },
   }

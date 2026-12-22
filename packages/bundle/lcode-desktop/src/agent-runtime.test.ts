@@ -954,6 +954,7 @@ describe('A. 装配的接线正确性', () => {
       'inject_worker',
       'list_workers',
       // 造插件：装进真实环境 / 在一次性环境里验证（docs/30 §6）
+      'plugin_inspect',
       'plugin_install',
       'plugin_verify',
       'read',

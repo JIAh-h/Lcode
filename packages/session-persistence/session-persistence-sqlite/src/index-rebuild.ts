@@ -73,9 +73,16 @@ export function rebuildIndex(opts: RebuildOptions): RebuildReport {
   const userMeta = opts.sessionId === undefined ? readUserMetadata(opts.home) : readUserMetadata(opts.home, opts.sessionId)
 
   if (opts.sessionId === undefined && wantedWorkspace === null) {
+    // 安装记录和启用意图不在会话日志中。缺失时不能通过扫描磁盘自动授予插件权限。
+    const plugins = readInstalledPlugins(opts.home)
     closeIndexDb(opts.home)
     dropIndexDb(opts.home)
     createEmptyIndexDb(opts.home)
+    if (plugins.length) {
+      const index = openIndexDb({ home: opts.home })
+      const insert = index.prepare(`INSERT INTO plugins (${pluginColumns.join(',')}) VALUES (${pluginColumns.map(k => '@' + k).join(',')})`)
+      index.transaction(() => { for (const row of plugins) insert.run(row) })()
+    }
   }
   const db = openIndexDb({ home: opts.home })
 
@@ -137,6 +144,20 @@ export function rebuildIndex(opts: RebuildOptions): RebuildReport {
   }
 
   return { scanned, rebuilt, skipped, schemaVersion: SCHEMA_VERSION, filteredOut }
+}
+
+const pluginColumns = [
+  'id', 'version', 'manifest_hash', 'content_hash', 'permissions_json', 'contributes_json', 'enabled',
+  'install_path', 'source', 'engines_lcode', 'granted_at', 'installed_at', 'activated_at',
+] as const
+
+function readInstalledPlugins(home: string): unknown[] {
+  try {
+    return openIndexDb({ home }).prepare(`SELECT ${pluginColumns.join(',')} FROM plugins`).all()
+  } catch {
+    // 与会话元数据一致，整个旧库不可读时保持可重建。切勿猜测用户曾批准哪些包。
+    return []
+  }
 }
 
 interface SavedUserMetadata {

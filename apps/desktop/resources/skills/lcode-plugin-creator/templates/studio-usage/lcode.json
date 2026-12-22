@@ -1,0 +1,24 @@
+{
+  "$schema": "https://lcode.dev/schema/plugin-1.json",
+  "id": "demo.usage",
+  "name": "今日模型费用",
+  "version": "1.0.0",
+  "engines": {
+    "lcode": ">=0.1.5 <0.2.0"
+  },
+  "entry": "./index.js",
+  "permissions": {},
+  "contributes": {
+    "studio": {
+      "sdk": 2,
+      "slots": [
+        "settings.section",
+        "sidebar.bottom"
+      ],
+      "grants": [
+        "usage",
+        "notify"
+      ]
+    }
+  }
+}

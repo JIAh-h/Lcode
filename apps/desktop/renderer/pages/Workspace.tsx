@@ -1,3 +1,4 @@
+import { StudioSlotView } from '../components/Studio.tsx'
 import { Glyph } from '../components/WorkspaceArt.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -829,6 +830,7 @@ export function WorkspacePage() {
         <div className="mid">
           <div className="stream">
             <div className="col">
+              <StudioSlotView slot="conversation.top" />
               <SessionStream
                 sessionId={sessionId}
                 onRewound={() => setReloadEpoch((n) => n + 1)}

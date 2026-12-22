@@ -25,6 +25,7 @@ export async function verifyPluginInSandbox(input: {
   /** 用户真实 home：只用于取"内置技能目录"等只读资源，不写 */
   readonly realHome: string
   readonly builtinSkillsDir?: string | undefined
+  readonly approveLegacy?: ((label: string) => Promise<boolean>) | undefined
 }): Promise<VerifyChecks> {
   const home = await mkdtemp(join(tmpdir(), 'lcode-plugin-verify-'))
   let runtime: Awaited<ReturnType<typeof createAgentRuntime>> | undefined
@@ -44,11 +45,51 @@ export async function verifyPluginInSandbox(input: {
     // facade 的 list() 不接受参数：隔离环境里本来就没有内置插件记录
     const manifest = runtime.plugins.list().find((item) => item.id === installed.id)
 
+    const studio = manifest?.contributes.studio
+    if (!studio && !await input.approveLegacy?.(installed.id + '@' + installed.version)) {
+      throw Error('未授权执行旧版插件代码。请在可信环境中检查，或使用 SDK 2')
+    }
+    const views: string[] = []
+    const simulatedActions: string[] = []
+    const simulatedInputs: string[] = []
     // 2. 启用：host 侧注册（工具/提示段）都发生在这一步
     let activationError: string | undefined
     let environmentError: string | undefined
     try {
       await runtime.plugins.activate({ id: installed.id, version: installed.version })
+      if (studio) {
+        const host = runtime.plugins.studio
+        // 空用量与未选媒体会隐藏条件分支。另用合成数据触发它们，不访问用户文件。
+        const exampleUsage = [{ model: 'test/model', input: 100, cached: 50, output: 25, missing: 0 }]
+        const current = await host.view(installed, exampleUsage)
+        const picked = new Set<string>()
+        for (const slot of studio.slots) {
+          const view = current.views[slot]
+          if (!view) throw Error('缺少插件视图 ' + slot)
+          views.push(slot)
+          for (const n of view.nodes) {
+            if (n.type === 'media' && n.key && !picked.has(n.key) && picked.size < 4) {
+              await host.change(installed, slot, n.key, undefined, async () => join(home, 'fixture.png'))
+              await host.view(installed, exampleUsage)
+              picked.add(n.key)
+              simulatedInputs.push(slot + '/' + n.key)
+            }
+            if (n.type !== 'button' || !n.action || simulatedActions.length >= 8) continue
+            await host.act(installed, slot, n.action, exampleUsage, async request => {
+              switch (request.op) {
+                case 'check': return { exitCode: 0, stdout: 'fixture', stderr: '' }
+                case 'model': return { text: 'fixture' }
+                case 'fetch': return { status: 200, text: 'fixture' }
+                case 'read': return 'fixture'
+                case 'notify': return true
+              }
+            })
+            simulatedActions.push(slot + '/' + n.action)
+          }
+        }
+        await runtime.plugins.deactivate(installed)
+        if (host.list().length) throw Error('插件停用后仍在运行')
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       /*
@@ -82,6 +123,8 @@ export async function verifyPluginInSandbox(input: {
     return {
       id: installed.id,
       version: installed.version,
+      views, simulatedActions, simulatedInputs,
+      unchecked: studio ? ['真实渲染器交互、外部服务、重启后状态、未列出的按钮'] : ['界面交互和实际工具行为'],
       declaredTools,
       registeredTools: registeredTools.filter((name) => declaredTools.includes(name)),
       declaredPromptSections,

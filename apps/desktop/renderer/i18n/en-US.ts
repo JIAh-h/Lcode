@@ -8,6 +8,22 @@
  * 约定：语言自称不翻译（中文（简体）/ English 各自显示原文）。
  */
 export const EN: Readonly<Record<string, string>> = {
+  'SDK 2 插件使用受限脚本。旧版插件会直接运行应用代码，请仅启用可信来源。': 'SDK 2 uses restricted scripts. Legacy plugins run inside the app. Only enable sources you trust.',
+  '安装时只校验和复制快照。启用前请核对来源和权限，切换版本可恢复该版本的配置。': 'Installation validates and copies a snapshot. Check the source and permissions before enabling. Switch back to restore a version’s settings.',
+  '将删除此版本的快照、配置和插件数据，保留原始媒体文件。继续卸载？': 'Remove this snapshot, its settings and plugin data? Original media files will be kept.',
+  预览插件: 'Preview',
+  '语言服务（LSP）': 'Language services (LSP)',
+  读取插件失败: 'Could not load plugins',
+  '已保存，重启应用后生效': 'Saved. Restart the app to apply changes.',
+  插件设置: 'Settings',
+  切换到此版本: 'Switch version',
+  启动插件: 'Enable',
+  停用插件: 'Disable',
+  按需授权: 'On request',
+  '插件已安装，尚未启动': 'Installed, currently disabled',
+  插件已启动: 'Plugin enabled',
+  插件已停用: 'Plugin disabled',
+  插件已卸载: 'Plugin uninstalled',
   /* ── 通用动词 / 按钮 ── */
   保存: 'Save',
   已保存: 'Saved',

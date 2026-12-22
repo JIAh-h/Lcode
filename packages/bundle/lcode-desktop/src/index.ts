@@ -64,3 +64,5 @@ export type {
   DesktopModelFeatureOptions,
   DesktopServices,
 } from './model-feature.ts'
+export { dailyUsage, studioEffect } from './studio-services.ts'
+export type { StudioRef, StudioSlot, StudioSnapshot, UsageRow } from '@lcode/plugin-host'

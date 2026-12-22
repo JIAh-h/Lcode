@@ -362,6 +362,19 @@ describe('P11-07 并发上限（§7.5）', () => {
 })
 
 describe('P11-04 自动汇报（§5.4）', () => {
+  it('关闭运行时会等待汇报直接唤醒的 Router 收尾，即使它没有通过 agents.create 注册', async () => {
+    const rt = await makeRuntime([reply('调研完成'), reply('汇总完成')], 'auto')
+    const { session_id } = await rt.sessions.create({ cwd: home, title: 'Router' })
+    rt.sessionRoles.setRole(session_id, 'router')
+    const agents = rt.ctx.get('agents')
+    await rt.orchestration.dispatch({ routerSessionId: session_id, task: '调研' })
+    await waitForEvent(rt, session_id, 'turn/start', 8000)
+    expect(agents.list().some(agent => agent.sessionId === session_id)).toBe(true)
+    await rt.dispose()
+    runtime = undefined
+    expect(agents.list()).toHaveLength(0)
+  }, 15000)
+
   it('有产出的 worker 完成后，Router 收到一条汇报（新回合）', async () => {
     // 两段脚本：第一段给 worker，第二段给 Router 处理汇报
     const rt = await makeRuntime([reply('worker 的结论'), reply('收到，已汇总给用户')], 'auto')

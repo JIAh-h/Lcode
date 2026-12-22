@@ -102,7 +102,14 @@ export interface PluginToolSpec {
   readonly card?: string
 }
 
+export interface PluginRouteResponse {
+  readonly status: number
+  readonly body: string | null
+  readonly headers?: Readonly<Record<string, string>> | undefined
+}
+
 export interface PluginActivationContext extends PluginContextProxy {
+  registerRoute(path: string, handler: (request: Readonly<{ method: string; url: string; headers: Readonly<Record<string, string>> }>) => PluginRouteResponse | Promise<PluginRouteResponse>): Promise<void>
   registerTool(spec: PluginToolSpec, execute: (args: unknown, call: Readonly<{ callId: string }>) => unknown | Promise<unknown>): Promise<void>
   registerPromptSection(id: string, content: string, order?: number): Promise<void>
   on(event: string, handler: (payload: unknown) => void | Promise<void>): Promise<void>

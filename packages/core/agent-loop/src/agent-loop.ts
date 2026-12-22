@@ -47,6 +47,12 @@ class ConcreteAgentLoop implements AgentLoopRuntime {
     return this.attach(inner)
   }
 
+  /** 内部服务也可直接 resume，应用退出时必须连同这些引擎一起等待。 */
+  async disposeAll(): Promise<void> {
+    await Promise.all([...this.engines.values()].map(engine => engine.handle.dispose()))
+    this.engines.clear()
+  }
+
   /** 同一 agent 只挂一个引擎（resume 幂等） */
   private attach(inner: AgentHandle): LoopHandle {
     const existing = this.engines.get(inner.id)
@@ -66,7 +72,7 @@ class ConcreteAgentLoop implements AgentLoopRuntime {
 }
 
 /** 装配入口（批次③里程碑：无密钥也能跑通一次循环——用 @lcode/llm-replay 驱动） */
-export function createAgentLoop(deps: AgentLoopDeps): AgentLoopRuntime {
+export function createAgentLoop(deps: AgentLoopDeps): AgentLoopRuntime & { disposeAll(): Promise<void> } {
   return new ConcreteAgentLoop(deps)
 }
 

@@ -1,3 +1,4 @@
+import { StudioProvider } from './components/Studio.tsx'
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router-dom'
@@ -59,7 +60,7 @@ createRoot(document.getElementById('root')!).render(
        * 所有插槽共享同一份实例（否则插件的模块级状态会出现多份副本）。
        */}
       <ClientPluginProvider>
-        <App />
+        <StudioProvider><App /></StudioProvider>
       </ClientPluginProvider>
     </HashRouter>
   </React.StrictMode>,

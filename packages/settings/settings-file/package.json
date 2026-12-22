@@ -1,6 +1,6 @@
 {
   "name": "@lcode/settings-file",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "settings.json 落盘实现",
   "type": "module",
   "private": true,

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/mcp-local",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "MCP stdio 客户端：连接本地 MCP 服务并把工具注册进工具注册表",
   "type": "module",
   "private": true,

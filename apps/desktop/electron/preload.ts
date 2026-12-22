@@ -300,6 +300,14 @@ const api = {
     rebuild: (input: unknown): Promise<unknown> => ipcRenderer.invoke('lcode:codeIndex.rebuild', input),
     clear: (input?: unknown): Promise<unknown> => ipcRenderer.invoke('lcode:codeIndex.clear', input),
   },
+  studio: {
+    request: (data: unknown): Promise<unknown> => ipcRenderer.invoke('lcode:studio', data),
+    watch: (fn: () => void): (() => void) => {
+      const listener = () => fn()
+      ipcRenderer.on('lcode:studio.changed', listener)
+      return () => { ipcRenderer.off('lcode:studio.changed', listener) }
+    },
+  },
   plugins: {
     list: (): Promise<unknown> => ipcRenderer.invoke('lcode:plugins.list'),
     inspect: (): Promise<unknown> => ipcRenderer.invoke('lcode:plugins.inspect'),

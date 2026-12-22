@@ -1,6 +1,6 @@
 {
   "name": "@lcode/fs",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Lcode 能力层接口：文件系统（文档 20 §6.1 文件族，ctx.fs）",
   "type": "module",
   "private": true,

@@ -14,7 +14,18 @@ export interface PluginPermissions {
   readonly env?: { readonly read?: readonly string[] };
 }
 
+export const STUDIO_SLOTS = ['theme', 'sidebar.bottom', 'conversation.top', 'settings.section'] as const
+export const STUDIO_GRANTS = ['storage', 'usage', 'media', 'notify', 'model'] as const
+
+/** SDK 2 仅执行受限脚本，所有视图均由宿主渲染。 */
+export interface StudioContribution {
+  readonly sdk: 2
+  readonly slots: readonly (typeof STUDIO_SLOTS[number])[]
+  readonly grants: readonly (typeof STUDIO_GRANTS[number])[]
+}
+
 export interface PluginContributes {
+  readonly studio?: StudioContribution;
   readonly tools?: readonly string[];
   readonly services?: readonly string[];
   readonly promptSections?: readonly string[];
@@ -121,9 +132,8 @@ export function parsePluginManifest(value: unknown): PluginManifest {
     "contributes",
   ]);
 
-  const schema = requiredString(value, "$schema");
-  if (schema !== PLUGIN_MANIFEST_SCHEMA)
-    throw manifestInvalid(`不支持的 manifest schema：${schema}`);
+  if (value.$schema !== PLUGIN_MANIFEST_SCHEMA)
+    throw manifestInvalid(`不支持的 manifest schema，$schema 必须为 "${PLUGIN_MANIFEST_SCHEMA}"，SDK 版本另填 contributes.studio.sdk`);
 
   const id = requiredString(value, "id");
   if (!PLUGIN_ID.test(id))
@@ -151,6 +161,11 @@ export function parsePluginManifest(value: unknown): PluginManifest {
   const permissions = optionalPermissions(value.permissions);
   const configSchema = optionalJson(value, "configSchema");
   const contributes = optionalContributes(value.contributes);
+  if (contributes.studio) {
+    if (activation || permissions.env || permissions.fs?.write?.length) throw manifestInvalid("SDK 2 不支持旧版激活器、环境变量和文件写入")
+    if (entry.split('/').slice(1).some(part => !/^[a-zA-Z0-9_-]+(?:\.js)?$/.test(part))) throw manifestInvalid("SDK 2 入口无效")
+    if ((permissions.spawn?.allow ?? []).some(cmd => !/^(?:node --test(?: [a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:\/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*)?|(?:pnpm|npm|yarn) (?:test|run (?:test|typecheck|lint|build)))$/.test(cmd))) throw manifestInvalid("SDK 2 仅允许独立项目检查命令")
+  }
 
   return {
     $schema: PLUGIN_MANIFEST_SCHEMA,
@@ -185,6 +200,9 @@ function optionalActivation(value: unknown): PluginActivation | undefined {
 function optionalPermissions(value: unknown): PluginPermissions {
   if (value === undefined) return {};
   if (!isRecord(value)) throw manifestInvalid("permissions 必须是对象");
+  if (STUDIO_GRANTS.some(key => Object.hasOwn(value, key))) {
+    throw manifestInvalid("permissions 仅声明外部操作。storage、usage、media、notify、model 请移到 contributes.studio.grants 数组")
+  }
   rejectUnknown(value, ["fs", "network", "spawn", "env"]);
   return {
     ...(value.fs !== undefined
@@ -230,6 +248,20 @@ function namedRule(
 function optionalContributes(value: unknown): PluginContributes {
   if (value === undefined) return {};
   if (!isRecord(value)) throw manifestInvalid("contributes 必须是对象");
+  if ("studio" in value) {
+    rejectUnknown(value, ["studio"])
+    const studio = requiredRecord(value, "studio")
+    rejectUnknown(studio, ["sdk", "slots", "grants"])
+    if (studio.sdk !== 2) throw manifestInvalid("不支持的插件 SDK")
+    const slots = optionalStringArray(studio, "slots") ?? []
+    const grants = optionalStringArray(studio, "grants") ?? []
+    if (!slots.length || slots.some(v => !STUDIO_SLOTS.some(k => k === v)) ||
+        grants.some(v => !STUDIO_GRANTS.some(k => k === v)) ||
+        new Set(slots).size !== slots.length || new Set(grants).size !== grants.length) {
+      throw manifestInvalid("不支持或重复的 SDK 2 插槽或权限")
+    }
+    return { studio: { sdk: 2, slots, grants } as StudioContribution }
+  }
   rejectUnknown(value, ["tools", "services", "promptSections", "client", "routes"]);
   const tools = optionalStringArray(value, "tools");
   const services = optionalStringArray(value, "services");

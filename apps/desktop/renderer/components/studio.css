@@ -1,0 +1,46 @@
+.studio-panel, .studio-preview {
+  padding: 16px; display: grid; gap: 12px; min-width: 0; font-size: 13px; line-height: 1.55;
+  color: var(--text-primary); background: var(--bg-panel); border: 1px solid var(--border-subtle);
+  border-radius: 14px; overflow-wrap: anywhere;
+}
+.studio-panel { margin: 8px 16px; overflow: auto; max-height: 42vh; }
+.studio-panel.compact { margin: 5px 12px; flex: none; padding: 12px; font-size: 12px; gap: 7px; max-height: 28vh; }
+.studio-panel header, .studio-line { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.studio-panel header strong { font-size: 1.04em; }
+.studio-line strong { font-variant-numeric: tabular-nums; text-align: right; white-space: pre-wrap; }
+.studio-panel small, .studio-line span, .studio-copy, .studio-preview small { color: var(--text-secondary); }
+.studio-panel button, .studio-panel select, .studio-panel input:not([type=range],[type=checkbox]) {
+  font: inherit; color: inherit; padding: 6px 10px; background: var(--bg-canvas); border: 1px solid var(--border-strong); border-radius: 8px;
+}
+.studio-panel input, .studio-panel select { accent-color: var(--accent); min-width: 0; max-width: 55%; }
+.studio-panel input[type=range] { flex: 1; }
+.studio-panel button { cursor: pointer; font-weight: 550; color: var(--accent); }
+.studio-panel button:hover:not(:disabled) { background: var(--accent-weak); border-color: var(--accent); }
+.studio-panel button:disabled { cursor: default; opacity: .6; }
+.studio-panel output, .studio-note, .studio-panel [role=alert] { padding: 8px 10px; background: var(--bg-inset); white-space: pre-wrap; border-radius: 8px; }
+.studio-note { color: var(--state-waiting); }
+.studio-panel [role=alert] { color: var(--state-error); }
+.studio-wall { position: fixed; inset: -4%; pointer-events: none; overflow: hidden; }
+.studio-wall img, .studio-wall video { width: 100%; height: 100%; object-fit: cover; }
+#root:has(.studio-wall) .shell, #root:has(.studio-wall) .main, #root:has(.studio-wall) .workspace { background: transparent; }
+#root:has(.studio-wall) .side { background: color-mix(in srgb, var(--bg-panel) 80%, transparent); }
+.ext-row .macts.studio-actions { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.ext-row .macts.studio-actions button {
+  width: auto; min-width: 28px; height: 30px; padding: 0 8px; white-space: nowrap; font-size: 12px;
+  color: var(--text-secondary); background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: 8px;
+}
+.ext-row .macts.studio-actions button:hover, .ext-row .macts.studio-actions button[aria-expanded=true] {
+  background: var(--accent-weak); color: var(--accent);
+}
+.ext-row .macts.studio-actions button:last-child:hover { color: var(--state-error); }
+.studio-sidebar { max-height: 42vh; overflow-y: auto; flex: none; scrollbar-width: thin; }
+.studio-sidebar:empty { display: none; }
+.studio-sidebar .studio-panel { max-height: none; overflow: visible; }
+.studio-sidebar .studio-line:has(> strong) { flex-wrap: wrap; gap: 2px 8px; }
+.studio-sidebar .studio-line > strong { margin-left: auto; white-space: nowrap; }
+.bplug-scroll:has(.studio-panel, .studio-preview) { max-height: none; overflow: visible; }
+.ext-panel .studio-panel { max-height: none; margin: 0; overflow: visible; }
+.ext-panel .studio-line input:not([type=checkbox]) { width: 55%; }
+.studio-panel[data-slot="conversation.top"] { margin: 0; max-height: 32vh; }
+.studio-panel[data-slot="conversation.top"] button { padding: 8px 12px; background: var(--accent-weak); }
+#root:has(.studio-wall) .content .stream { background: color-mix(in srgb, var(--bg-canvas) 25%, transparent); }

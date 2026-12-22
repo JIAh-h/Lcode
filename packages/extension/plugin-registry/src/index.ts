@@ -136,6 +136,7 @@ export class LocalPluginRegistry {
     const row = this.row(input);
     const manifest = await readManifest(row.install_path);
     await validatePackage(row.install_path, manifest);
+    assertCompatible(manifest.engines.lcode, this.options.coreVersion);
     if ((await hashDirectory(row.install_path)) !== row.content_hash) {
       throw manifestInvalid(`${input.id}@${input.version} 的安装快照已被修改`);
     }
@@ -146,6 +147,20 @@ export class LocalPluginRegistry {
       throw manifestInvalid(`${input.id}@${input.version} 的清单声明与安装记录不一致`);
     }
     return { manifest, entryPath: resolve(row.install_path, manifest.entry) };
+  }
+
+  /** 同一 SDK 2 插件仅一个版本生效。原包保留，切回时恢复该版本的数据。 */
+  async selectStudio(input: { id: string; version: string }): Promise<void> {
+    await this.enqueue(async () => {
+      const db = this.db;
+      db.transaction(() => {
+        const row = this.row(input);
+        if (!JSON.parse(row.contributes_json).studio) throw manifestInvalid("非 SDK 2 插件");
+        if (this.list().some(p => p.id === input.id && !p.contributes.studio)) throw manifestInvalid("不同宿主的插件不能共享 id");
+        db.prepare("UPDATE plugins SET enabled = (version = ?), activated_at = CASE WHEN version = ? THEN ? END WHERE id = ?")
+          .run(input.version, input.version, this.now(), input.id);
+      })();
+    });
   }
 
   async setEnabled(input: {
@@ -217,6 +232,9 @@ export class LocalPluginRegistry {
       const manifestHash = sha256(await readFile(join(staging, "lcode.json")));
       const target = join(root, manifest.id, manifest.version);
 
+      if (this.list().some(p => p.id === manifest.id && !!p.contributes.studio !== !!manifest.contributes.studio)) {
+        throw manifestInvalid("不同宿主的插件不能共享 id");
+      }
       const existing = this.db
         .prepare(
           "SELECT content_hash FROM plugins WHERE id = ? AND version = ?",

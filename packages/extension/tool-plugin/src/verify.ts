@@ -20,6 +20,10 @@ import type { ToolDefinition } from '@lcode/tools'
  * 只有这样模型才能自己修到通过。
  */
 export interface VerifyChecks {
+  readonly views?: string[]
+  readonly simulatedActions?: string[]
+  readonly simulatedInputs?: string[]
+  readonly unchecked?: string[]
   /** 插件 id/version */
   readonly id: string
   readonly version: string
@@ -52,17 +56,14 @@ export interface PluginVerifyDeps {
    * 装机、启用、读工具表与提示词，最后销毁。工具层自己做不到这件事
    * （会形成 tool-plugin → lcode-desktop → tool-plugin 的环）。
    */
-  readonly run: (input: { readonly path: string }) => Promise<VerifyChecks>
+  readonly run: (input: { readonly path: string; readonly sessionId?: string }) => Promise<VerifyChecks>
 }
 
 export function createPluginVerifyTool(deps: PluginVerifyDeps): ToolDefinition {
   return {
     name: 'plugin_verify',
     description:
-      '在**一次性隔离环境**里验证插件是否真的能用：安装 → 启用 → 检查清单声明的工具/提示段是否真的注册成功。\n' +
-      '不会污染当前环境（用临时 Lcode Home，跑完即删）。\n' +
-      '返回声明项与实际出现项的差集——**缺了什么就是你要修的地方**。\n' +
-      '造完插件后应当先跑这个，确认通过再交给用户。',
+      '在临时数据目录安装插件。SDK 2 实际渲染各插槽，使用模拟宿主响应检查按钮流程。不会执行真实命令或发送付费请求。查看 unchecked，禁止声称未测行为已通过。旧版宿主代码需要单独授权。',
     card: 'generic',
     timeoutMs: 180_000,
     inputSchema: {
@@ -74,56 +75,45 @@ export function createPluginVerifyTool(deps: PluginVerifyDeps): ToolDefinition {
     },
     describeAction: (parsed) => {
       const p = parsed as { path?: string }
-      // 与 install 同理：不声明 paths，避免被工作区边界判定拦下
-      return { summary: `验证插件：${p.path ?? ''}` }
+      return { summary: `验证插件：${p.path ?? ''}`, paths: p.path ? [{ path: p.path, mode: 'read' }] : [] }
     },
-    execute: async (call) => {
+    execute: async (call, opts) => {
       const p = call.parsed as { path?: unknown }
       const path = typeof p.path === 'string' ? p.path.trim() : ''
       if (path === '') {
-        return { ok: false, error: { code: 'EC-INVALID_PARAMS', message: 'path 不能为空' } }
+        throw Error('path 不能为空')
       }
-      try {
-        const checks = await deps.run({ path })
-        const missingTools = checks.declaredTools.filter((name) => !checks.registeredTools.includes(name))
-        const missingSections = checks.declaredPromptSections.filter((name) => !checks.registeredPromptSections.includes(name))
-        const problems = [
-          ...(checks.activationError === undefined ? [] : [`激活失败：${checks.activationError}`]),
-          ...(missingTools.length === 0 ? [] : [`以下工具声明了但没注册成功：${missingTools.join(', ')}`]),
-          ...(missingSections.length === 0 ? [] : [`以下提示段声明了但没注入：${missingSections.join(', ')}`]),
-        ]
-        return {
-          ok: true,
-          value: {
-            /*
-             * 环境级失败时不算"通过"，但也要说清**不是插件的错**——
-             * 模型据此应该停下并告知用户，而不是继续改代码。
-             */
-            passed: problems.length === 0 && checks.environmentError === undefined,
-            inconclusive: checks.environmentError !== undefined,
-            plugin: { id: checks.id, version: checks.version },
-            // 转成普通数组：工具返回值必须是 JsonValue，readonly 数组不满足
-            declared: { tools: [...checks.declaredTools], promptSections: [...checks.declaredPromptSections] },
-            observed: { tools: [...checks.registeredTools], promptSections: [...checks.registeredPromptSections] },
-            problems,
-            ...(checks.environmentError === undefined
-              ? {}
-              : {
-                  hint:
-                    '当前环境无法启动插件的宿主进程（与插件代码无关）。' +
-                    '请不要继续修改插件；把这一点告诉用户，并说明需要修复宿主启动环境后才能完成验证。' +
-                    `原始错误：${checks.environmentError}`,
-                }),
-          },
-        }
-      } catch (error) {
-        return {
-          ok: false,
-          error: {
-            code: 'EC-VALIDATION_FAILED',
-            message: `验证过程中出错：${error instanceof Error ? error.message : String(error)}`,
-          },
-        }
+      const sid = (opts.scope as { sessionId?: string } | undefined)?.sessionId
+      const checks = await deps.run({ path, ...(sid ? { sessionId: sid } : {}) })
+      const missingTools = checks.declaredTools.filter((name) => !checks.registeredTools.includes(name))
+      const missingSections = checks.declaredPromptSections.filter((name) => !checks.registeredPromptSections.includes(name))
+      const problems = [
+        ...(checks.activationError === undefined ? [] : [`激活失败：${checks.activationError}`]),
+        ...(missingTools.length === 0 ? [] : [`以下工具声明了但没注册成功：${missingTools.join(', ')}`]),
+        ...(missingSections.length === 0 ? [] : [`以下提示段声明了但没注入：${missingSections.join(', ')}`]),
+      ]
+      return {
+        /*
+         * 环境级失败时不算"通过"，但也要说清**不是插件的错**——
+         * 模型据此应该停下并告知用户，而不是继续改代码。
+         */
+        passed: problems.length === 0 && checks.environmentError === undefined,
+        inconclusive: checks.environmentError !== undefined,
+        renderedSlots: checks.views ?? [], simulatedActions: checks.simulatedActions ?? [], simulatedInputs: checks.simulatedInputs ?? [],
+        unchecked: checks.unchecked ?? ['实际工具执行、交互、重启和停用'],
+        plugin: { id: checks.id, version: checks.version },
+        // 转成普通数组：工具返回值必须是 JsonValue，readonly 数组不满足
+        declared: { tools: [...checks.declaredTools], promptSections: [...checks.declaredPromptSections] },
+        observed: { tools: [...checks.registeredTools], promptSections: [...checks.registeredPromptSections] },
+        problems,
+        ...(checks.environmentError === undefined
+          ? {}
+          : {
+              hint:
+                '当前环境无法启动插件的宿主进程（与插件代码无关）。' +
+                '请不要继续修改插件；把这一点告诉用户，并说明需要修复宿主启动环境后才能完成验证。' +
+                `原始错误：${checks.environmentError}`,
+            }),
       }
     },
   }

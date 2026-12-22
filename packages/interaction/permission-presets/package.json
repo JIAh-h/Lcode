@@ -1,6 +1,6 @@
 {
   "name": "@lcode/permission-presets",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "权限预设（两条权限轴）",
   "type": "module",
   "private": true,

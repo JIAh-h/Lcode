@@ -1,6 +1,6 @@
 {
   "name": "@lcode/plugin-host",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "插件宿主（独立 utility process，类型化 RPC）",
   "type": "module",
   "private": true,
@@ -11,13 +11,15 @@
     }
   },
   "dependencies": {
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
     "@lcode/context": "workspace:*",
     "@lcode/plugin-manifest": "workspace:*",
     "@lcode/plugin-sdk": "workspace:*",
-    "@lcode/system-prompt": "workspace:*",
     "@lcode/subprocess": "workspace:*",
+    "@lcode/system-prompt": "workspace:*",
     "@lcode/tools": "workspace:*",
-    "@lcode/util": "workspace:*"
+    "@lcode/util": "workspace:*",
+    "quickjs-emscripten-core": "0.32.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit"

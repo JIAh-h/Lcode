@@ -1,9 +1,6 @@
-# Client half: the renderer-side API
+# Trusted legacy renderer API
 
-A plugin can extend the **interface**, not just the agent. This file covers that half.
-
-The host half (`entry`, utility process) can register tools, prompt sections, and event listeners —
-it **cannot** touch the UI at all. Anything visual needs a client half.
+Use this guide for existing trusted client plugins. Legacy host entries run in the application process and client entries run in the renderer. New panels and backgrounds can use the restricted SDK 2 contract in SKILL.md.
 
 ## Manifest
 

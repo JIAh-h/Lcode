@@ -1,6 +1,6 @@
 {
   "name": "@lcode/desktop",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Lcode 桌面应用：Electron main / preload / renderer（文档 10、20 §7.1；桌面端 CJS——Electron 33 ESM 主进程加载器有兼容问题）",
   "private": true,
   "main": "dist/main.js",
@@ -9,6 +9,7 @@
     "build:electron": "node scripts/build-main.mjs",
     "build": "npm run build:renderer && npm run build:electron",
     "package:portable": "npm run build && node scripts/package-portable.mjs",
+    "smoke:studio": "node scripts/smoke-studio.cjs",
     "smoke:portable": "node scripts/smoke-portable.mjs",
     "start": "node ../../scripts/start-desktop.mjs",
     "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.json --noEmit",

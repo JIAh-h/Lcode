@@ -1,3 +1,4 @@
+import type { StudioHost } from './studio.ts'
 import type { Context } from '@lcode/context'
 import type { PluginManifest } from '@lcode/plugin-manifest'
 import type { PluginCapabilityCatalog } from '@lcode/plugin-sdk'
@@ -59,6 +60,7 @@ export interface PluginLifecycleManagerOptions {
 }
 
 export interface PluginInstallationStore {
+  selectStudio?(input: { id: string; version: string }): Promise<void>
   activationSource(input: { readonly id: string; readonly version: string }): Promise<PluginLifecycleTarget>
   setEnabled(input: { readonly id: string; readonly version: string; readonly enabled: boolean }): Promise<void>
   uninstall(input: { readonly id: string; readonly version: string }): Promise<void>
@@ -380,10 +382,20 @@ export class InstalledPluginLifecycleService {
   constructor(
     private readonly lifecycle: PluginLifecycleManager,
     private readonly installations: PluginInstallationStore,
+    readonly studio?: StudioHost,
   ) {}
 
   async activate(input: { readonly id: string; readonly version: string }): Promise<ActivePlugin> {
     const target = await this.installations.activationSource(input)
+    if (target.manifest.contributes.studio) {
+      if (!this.studio || !this.installations.selectStudio) throw Error('此宿主不支持 SDK 2')
+      const next = await this.studio.prepare(target)
+      const previous = this.studio.list().find(p => p.id === input.id)
+      await this.installations.selectStudio(input)
+      this.studio.commit(next)
+      if (previous && previous.version !== input.version) await this.lifecycle.deactivateByKey(previous.id + '@' + previous.version)
+      return this.lifecycle.registerClientOnly(target)
+    }
     /*
      * **client-only 插件不需要 host 进程**（docs/30 §9.3）：
      * contributes 里只有 client（渲染层入口），host 的 activate 是空的——
@@ -395,6 +407,8 @@ export class InstalledPluginLifecycleService {
      */
     const contributes = target.manifest.contributes
     const hostNeeded = (contributes.tools?.length ?? 0) > 0
+      || (contributes.routes?.length ?? 0) > 0
+      || (target.manifest.activation?.events?.length ?? 0) > 0
       || (contributes.promptSections?.length ?? 0) > 0
       || (contributes.services?.length ?? 0) > 0
     if (!hostNeeded) {
@@ -414,6 +428,7 @@ export class InstalledPluginLifecycleService {
   }
 
   async deactivate(input: { readonly id: string; readonly version: string }): Promise<void> {
+    this.studio?.stop(input)
     await this.lifecycle.deactivateByKey(`${input.id}@${input.version}`)
     await this.installations.setEnabled({ ...input, enabled: false })
   }
@@ -428,12 +443,14 @@ export class InstalledPluginLifecycleService {
    * 与 `deactivate` 的唯一差别就是最后那步 `setEnabled(false)`。
    */
   async shutdown(input: { readonly id: string; readonly version: string }): Promise<void> {
+    this.studio?.stop(input)
     await this.lifecycle.deactivateByKey(`${input.id}@${input.version}`)
   }
 
   async uninstall(input: { readonly id: string; readonly version: string }): Promise<void> {
     await this.deactivate(input)
     await this.installations.uninstall(input)
+    await this.studio?.forget(input)
   }
 
   inspect(): readonly PluginInspection[] { return this.lifecycle.inspect() }

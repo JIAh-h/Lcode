@@ -1,6 +1,6 @@
 {
   "name": "@lcode/commands",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "斜杠命令接口包",
   "type": "module",
   "private": true,

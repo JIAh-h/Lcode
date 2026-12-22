@@ -1,6 +1,6 @@
 {
   "name": "@lcode/scope",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Lcode 作用域原语：ScopeKey / Scoped / ScopedLayers（core/scope，纯库，无 ctx key）",
   "type": "module",
   "private": true,

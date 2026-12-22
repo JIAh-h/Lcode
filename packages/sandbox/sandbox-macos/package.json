@@ -1,6 +1,6 @@
 {
   "name": "@lcode/sandbox-macos",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "macOS 沙箱（sandbox config，darwin only）",
   "type": "module",
   "private": true,

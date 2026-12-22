@@ -108,7 +108,11 @@ jobs:
         timeout-minutes: 5
         run: pnpm --filter @lcode/desktop probe:preload
 
-      - name: 真实安装器从 v0.1.3 升级并读取已有会话
+      - name: 验证 SDK 2 插件的桌面交互和重启恢复
+        timeout-minutes: 5
+        run: pnpm --filter @lcode/desktop smoke:studio
+
+      - name: 真实安装器从 v0.1.4 升级并读取已有会话
         timeout-minutes: 8
         shell: pwsh
         env:
@@ -116,10 +120,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '需要临时 Windows runner' }
-          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.3.exe'
+          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.4.exe'
           $dest = Join-Path $env:RUNNER_TEMP 'LcodeUpgrade'
-          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.3/Lcode-Setup-0.1.3.exe' -OutFile $old -MaximumRetryCount 2
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '8DBCB0D3EB6A02D376F4B03DA45F9973CCDE301883B080C437904BA897270DAA') { throw '旧安装器摘要不匹配' }
+          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.4/Lcode-Setup-0.1.4.exe' -OutFile $old -MaximumRetryCount 2
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '54CC73F5F807D1DDAE9D3B2BF1ED9F50A0FDA421AB806420A0B29EAA15600B7B') { throw '旧安装器摘要不匹配' }
           $process = Start-Process -FilePath $old -ArgumentList '/S',"/D=$dest" -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "旧版安装失败 $($process.ExitCode)" }
           $env:LCODE_TEST_EXE = Join-Path $dest 'Lcode.exe'
@@ -142,14 +146,15 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body: |
-            ## v0.1.4
+            ## v0.1.5 · 插件平台与创造模式 2.0
 
-            - Windows 完全访问现可从可信工作区或未选择项目的会话查询本机路径。修复盘根被识别为安装目录的问题。
-            - 完全访问下的 Windows 命令使用当前账户权限，Job Object 仅管理进程树，不隔离文件与网络。高风险操作仍按策略审批。日常开发建议使用工作区内修改。
-            - 普通开发任务支持提取约束、识别项目检查、逐项验收和有限补做。修正带有“判断是否有效”的开发请求被当成咨询的问题。
-            - 任务卡和 CLI 展示检查结果与资源用量。显式任务可用 `/budget` 限制预算，用 `/repair 2` 指定最多两次补做。
-            - 支持在中途聊天后使用 `/continue-task` 恢复最近任务，在完整回合创建的分支中也可以继续。
-            - 修复重建索引时分支会话可能被跳过、局部重建影响其他会话的问题。
+            - 在创造模式中用自然语言描述需求，模型可以查询当前 SDK、编写插件、试装排错，并在确认后启用。
+            - SDK 2 支持侧边栏、会话顶部、设置面板和背景。内置创作示例包括动态壁纸、今日模型费用、项目检查。
+            - 设置页支持安装后预览、启停和切换插件版本。升级后可以切回保留的旧版并恢复对应配置。
+            - SDK 2 脚本在受限环境执行。项目文件读取、检查命令、网络和模型调用需逐次确认。旧版插件仍应仅启用可信来源。
+            - 修复内置能力开关和重建会话索引时丢失插件安装记录的问题。
+
+            [查看插件使用说明和示例](https://github.com/JIAh-h/Lcode/blob/v0.1.5/docs/36-插件平台与创造模式.md)
 
             ## 安装
 

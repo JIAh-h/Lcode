@@ -1,3 +1,5 @@
+import { readFile as readPluginExample } from 'node:fs/promises'
+import product from '../package.json' with { type: 'json' }
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { InMemoryAgentStore } from '@lcode/agent'
@@ -41,6 +43,9 @@ import { FALLBACK_CONTEXT_WINDOW } from '@lcode/model-api'
  */
 
 export interface AgentRuntimeOptions {
+  readonly confirmPlugin?: (ref: { id: string; version: string }) => Promise<boolean>
+  readonly confirmLegacyCheck?: (label: string) => Promise<boolean>
+  readonly onPluginChange?: (id: string) => void
   readonly home?: string | undefined
   /** 复用已建好的服务（主进程里与设置页共享同一个 ctx） */
   readonly services?: DesktopServices | undefined
@@ -139,7 +144,7 @@ import { createLocalNetworkAudit } from './network-audit.ts'
 import { knobsOf, createLocalPermissionPresets, createLocalWorkspaceTrust, installPolicyHook } from '@lcode/permission-presets'
 import { createPlanModeService } from '@lcode/plan-mode'
 import { LocalPluginRegistry, type PluginInfo } from '@lcode/plugin-registry'
-import { createInProcessPluginHost, createPluginRouteRegistry, InstalledPluginLifecycleService, PluginLifecycleManager, type PluginRouteRegistry } from '@lcode/plugin-host'
+import { StudioHost, studioCatalog, createInProcessPluginHost, createPluginRouteRegistry, InstalledPluginLifecycleService, PluginLifecycleManager, type PluginRouteRegistry } from '@lcode/plugin-host'
 import { createLocalSkillFilesystem } from '@lcode/skill-filesystem'
 import { registerSkillTools } from '@lcode/tool-skill'
 import { createPluginInstallTool, createPluginVerifyTool } from '@lcode/tool-plugin'
@@ -306,6 +311,8 @@ export interface AgentRuntime {
 }
 
 export interface PluginRuntimeService {
+  readonly studio: StudioHost
+  source(input: { id: string; version: string }): ReturnType<LocalPluginRegistry['activationSource']>
   list(): readonly PluginInfo[]
   installLocal(path: string): Promise<{ readonly id: string; readonly version: string; readonly hash: string }>
   activate(input: { readonly id: string; readonly version: string }): Promise<void>
@@ -380,7 +387,7 @@ export async function createAgentRuntime(options: AgentRuntimeOptions = {}): Pro
    * - profileExtras 里每个已启用插件生成一个 bundle entry，mount 即 activate
    * 两处共享同一实例，第三方插件因此与内置能力走同一个 composeRuntimeProfile。
    */
-  const pluginRegistry = new LocalPluginRegistry({ home: services.home, coreVersion: '0.1.0' })
+  const pluginRegistry = new LocalPluginRegistry({ home: services.home, coreVersion: product.version })
   /*
    * 插件 HTTP 路由表（docs/30 §9.7）：平台只开放**入口**
    * （`lcode-plugin://<id>/<path>`），视频/流式/鉴权等资源由插件自己伺服的
@@ -427,7 +434,7 @@ export async function createAgentRuntime(options: AgentRuntimeOptions = {}): Pro
       return host as unknown as import('@lcode/plugin-host').PluginHostClient
     },
   })
-  const pluginLifecycleService = new InstalledPluginLifecycleService(pluginLifecycle, pluginRegistry)
+  const pluginLifecycleService = new InstalledPluginLifecycleService(pluginLifecycle, pluginRegistry, new StudioHost(services.home))
   const profileExtras = createOptionalCapabilityEntries(
     options,
     () => sessions,
@@ -559,6 +566,7 @@ export async function createAgentRuntime(options: AgentRuntimeOptions = {}): Pro
     composition: composition.snapshot,
     pluginRoutes,
     dispose: async () => {
+      pluginLifecycleService.studio?.close()
       clearInterval(grantGcTimer)
       await composition.dispose()
     },
@@ -1039,7 +1047,7 @@ function mountExtensionsBundle(
   },
 ): { readonly facade: ExtensionFacade; readonly dispose: Disposer } {
   const workspaceRoot = options.workspaceRoot ?? process.cwd()
-  // Skills 与 preset 都是本地只读声明；启用后的插件生命周期则始终走受控 utility host。
+  // 技能和预设来自本地声明，插件按清单选择 SDK 2 受限脚本或可信旧版宿主。
   const skills = createLocalSkillFilesystem({
     roots: [
       ...(options.builtinSkillsDir === undefined
@@ -1071,11 +1079,23 @@ function mountExtensionsBundle(
    * `plugins` 表，应用不加载，而用户会以为装好了（实测就是这个结果——
    * 模型回复"我无法写入磁盘"，或写进去了但界面上什么都没有）。
    */
+  const resolvePluginPath = (sessionId: string | undefined, path: string) =>
+    normalizePath(resolve((sessionId && sessions.workspaceOf(sessionId)) || services.home, path))
   const unregisterPluginInstall = ctx.get('tools').register(createPluginInstallTool({
-    install: async (path: string) => await registry.install({ source: { kind: 'local', path } }),
-    list: () => registry.list({ includeBuiltin: false }),
-    workspaceOf: (sessionId: string) => sessions.workspaceOf(sessionId),
-    home: services.home,
+    install: async (path: string) => {
+      const ref = await registry.install({ source: { kind: 'local', path } })
+      options.onPluginChange?.(ref.id)
+      return ref
+    },
+    offerActivation: async ref => {
+      const { manifest } = await registry.activationSource(ref)
+      if (!manifest.contributes.studio || !await options.confirmPlugin?.(ref)) return false
+      if (!registry.list().some(r => r.id === ref.id && r.version === ref.version && r.hash === ref.hash)) throw Error('安装快照已发生变化')
+      await lifecycleService.activate(ref)
+      options.onPluginChange?.(ref.id)
+      return true
+    },
+    resolvePath: resolvePluginPath,
   }))
   /*
    * 验证工具（docs/30 §6）：在**一次性环境**里装一遍、启一遍、断言贡献项。
@@ -1084,9 +1104,29 @@ function mountExtensionsBundle(
    * 自建一整套服务，与用户运行时完全隔离，跑完即删。这样模型能自己修到
    * 通过，而不是让用户点"安装"才发现问题。
    */
+  const unregisterInspect = ctx.get('tools').register({
+    name: 'plugin_inspect',
+    description: '查询实际产品和 SDK。manifest 给出精确的清单格式，contract 说明控件字段、返回值和权限，创作或升级插件前先查询。',
+    inputSchema: { type: 'object', properties: { example: { type: 'string', enum: ['wallpaper', 'usage', 'checks'] } } },
+    async execute(call) {
+      const example = (call.parsed as { example?: string }).example
+      let template
+      if (example && ['wallpaper', 'usage', 'checks'].includes(example) && options.builtinSkillsDir) {
+        const dir = normalizePath(join(options.builtinSkillsDir, 'lcode-plugin-creator', 'templates', 'studio-' + example))
+        template = Object.fromEntries(await Promise.all(['lcode.json', 'package.json', 'index.js'].map(async file =>
+          [file, await readPluginExample(join(dir, file), 'utf8')])))
+      }
+      return JSON.parse(JSON.stringify({ ...studioCatalog(product.version), template,
+        installed: registry.list().map(({ id, version, state, contributes, permissions }) => ({
+          id, version, state, sdk: contributes.studio?.sdk ?? 1,
+          ...(contributes.studio ? { slots: contributes.studio.slots, grants: contributes.studio.grants, permissions } : {}),
+        })) }))
+    },
+  })
   const unregisterPluginVerify = ctx.get('tools').register(createPluginVerifyTool({
-    run: async ({ path }: { readonly path: string }) => await verifyPluginInSandbox({
-      path,
+    run: async ({ path, sessionId }) => await verifyPluginInSandbox({
+      path: resolvePluginPath(sessionId, path),
+      approveLegacy: options.confirmLegacyCheck,
       realHome: services.home,
       ...(options.builtinSkillsDir === undefined ? {} : { builtinSkillsDir: options.builtinSkillsDir }),
     }),
@@ -1101,6 +1141,8 @@ function mountExtensionsBundle(
   const unregisterPlugins = ctx.set('plugins', lifecycleService)
   const facade: ExtensionFacade = {
     plugins: {
+      studio: lifecycleService.studio!,
+      source: (input) => registry.activationSource(input),
       list: () => registry.list(),
       installLocal: async (path) => await registry.install({ source: { kind: 'local', path } }),
       async activate(input) { await lifecycleService.activate(input) },
@@ -1136,6 +1178,7 @@ function mountExtensionsBundle(
     dispose: async () => {
       unregisterSkillTools()
       unregisterPluginInstall()
+      unregisterInspect()
       unregisterPluginVerify()
       await lifecycle.dispose()
       unregisterPlugins()
@@ -1371,7 +1414,7 @@ function mountAgentBundle(
       }
     },
   })
-  unregisterServices.push(ctx.set('agentLoop', loop))
+  const unregisterLoop = ctx.set('agentLoop', loop)
 
   // ⑤ 活体 agent 注册表（依赖 ctx 与 getSession）
   unregisterServices.push(ctx.set('agents', new InMemoryAgentStore(ctx, getSession)))
@@ -1508,7 +1551,10 @@ function mountAgentBundle(
     await jobs.disposeOwner(agentId)
     await terminals.disposeOwner(agentId)
   })
-  return () => {
+  return async () => {
+    // 先阻止新的自动汇报唤醒 Router，等所有引擎收尾后再卸载检查点和会话依赖。
+    unregisterLoop()
+    await loop.disposeAll()
     uninstallJobOwnerCleanup()
     unregisterContextRecovery()
     unregisterContextBudget()

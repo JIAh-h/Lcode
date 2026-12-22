@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tool-jobs",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "作业工具消费包",
   "type": "module",
   "private": true,

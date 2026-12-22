@@ -104,6 +104,7 @@ export function createServices(options: CreateServicesOptions = {}): DesktopServ
   // 必须先注册命名空间：`settings.update()` 对未注册的 key 会抛"未知设置项"
   settings.registerNamespace(MODEL_FIELD_DESCRIPTORS)
   settings.registerNamespace(WEB_SEARCH_FIELD_DESCRIPTORS)
+  settings.registerNamespace([{ namespace: 'plugins', key: 'disabled', type: 'array' }])
   // 代码索引只存两个非敏感项；embedding 的接口与 Key 复用模型服务商配置
   settings.registerNamespace([
     { namespace: 'codeIndex', key: 'provider', type: 'string' },

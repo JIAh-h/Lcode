@@ -1,3 +1,4 @@
+import { StudioSlotView, StudioPreview } from '../components/Studio.tsx'
 import { Glyph } from '../components/WorkspaceArt.tsx'
 import { hasUpdate, UpdateContext, type UpdateState } from '../store/updateState.ts'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
@@ -2978,7 +2979,7 @@ interface PluginEntry {
   readonly source: 'builtin' | 'local' | 'market'
   readonly installedAt: number
   readonly permissions: Record<string, unknown>
-  readonly contributes: { readonly tools?: readonly string[]; readonly services?: readonly string[]; readonly promptSections?: readonly string[] }
+  readonly contributes: { readonly studio?: { slots: string[]; grants: string[] }; readonly tools?: readonly string[]; readonly services?: readonly string[]; readonly promptSections?: readonly string[] }
 }
 
 type BuiltinPluginModeId = string
@@ -3089,22 +3090,12 @@ function PluginSection() {
       window.lcode.runtime.composition() as Promise<{ entries?: readonly { id: string }[] }>,
       window.lcode.plugins.disabledList() as Promise<unknown>,
     ]).then(([composition, disabled]) => {
-      /*
-       * **第三方插件不算内置能力**。
-       *
-       * 统一加载器把第三方插件也装配进 profile，条目 id 是
-       * `plugin:<id>@<version>`（见 agent-runtime 的命名空间约定）。
-       * 不过滤的话，它们会出现在「内置能力开关」里——那一栏是"随应用
-       * 出厂的能力"，用户会觉得莫名其妙（实测截图里就有
-       * `plugin:lcode.wallpaper@0.1.0`）。第三方插件有自己的列表与启停按钮。
-       */
-      setBundleIds(
-        (composition.entries ?? [])
-          .map((item) => item.id)
-          .filter((id) => !id.startsWith('plugin:')),
-      )
-      setDisabledBundles(Array.isArray(disabled) ? disabled as string[] : [])
-    }).catch(() => undefined)
+      // 关闭后该项不再参与装配，需从持久化列表补回，用户才能重新开启。
+      const off = Array.isArray(disabled) ? disabled as string[] : []
+      const available = new Set([...(composition.entries ?? []).map(item => item.id), ...off])
+      setBundleIds(['web-provider', 'lsp-provider'].filter(id => available.has(id)))
+      setDisabledBundles(off)
+    }).catch(() => toast(t('读取插件失败')))
   }, [])
   useEffect(() => {
     void window.lcode.runtime.builtinPlugins()
@@ -3128,7 +3119,6 @@ function PluginSection() {
     try {
       await window.lcode.plugins.install({ path })
       refresh()
-      setRestartPending(true)
       toast(t('插件已安装，尚未启动'))
     } catch (error) {
       toast(error instanceof Error ? error.message : t('插件安装失败'))
@@ -3142,7 +3132,7 @@ function PluginSection() {
     try {
       await window.lcode.plugins[action]({ id: plugin.id, version: plugin.version })
       refresh()
-      setRestartPending(true)
+      if (!plugin.contributes.studio) setRestartPending(true)
       toast(t(action === 'activate' ? '插件已启动' : '插件已停用'))
     } catch (error) {
       toast(error instanceof Error ? error.message : t('插件操作失败'))
@@ -3158,6 +3148,7 @@ function PluginSection() {
     try {
       await window.lcode.plugins.disabledSet({ disabled: next })
       setDisabledBundles(next)
+      setRestartPending(true)
       toast(t('已保存，重启应用后生效'))
     } catch (error) {
       toast(error instanceof Error ? error.message : t('保存失败'))
@@ -3173,7 +3164,7 @@ function PluginSection() {
       await window.lcode.plugins.uninstall({ id: plugin.id, version: plugin.version })
       setUninstalling(null)
       refresh()
-      setRestartPending(true)
+      if (!plugin.contributes.studio) setRestartPending(true)
       toast(t('插件已卸载'))
     } catch (error) {
       toast(error instanceof Error ? error.message : t('插件操作失败'))
@@ -3251,10 +3242,10 @@ function PluginSection() {
                   <input
                     type="checkbox"
                     checked={!off}
-                    disabled={togglingBundle === id}
+                    disabled={togglingBundle !== undefined}
                     onChange={() => void toggleBundle(id)}
                   />
-                  <span>{id}</span>
+                  <span>{id === 'web-provider' ? t('网页搜索') : t('语言服务（LSP）')}</span>
                   {off && <em className="bundle-off">{t('已禁用')}</em>}
                 </label>
               )
@@ -3303,7 +3294,7 @@ function PluginSection() {
             </button>
           </span>
         </div>
-        <div className="sub">{t('第三方插件在独立受控进程中运行，只有声明的工具、提示段和事件订阅可以注册。')}</div>
+        <div className="sub">{t('SDK 2 插件使用受限脚本。旧版插件会直接运行应用代码，请仅启用可信来源。')}</div>
         {plugins.length > 0 ? (
           <div className="modelList ext-list bplug-scroll">
             {plugins.map((plugin) => {
@@ -3315,10 +3306,14 @@ function PluginSection() {
                * 客户端半区已加载。两者缺一不可——只声明没实现就是空面板。
                */
               const clientEntry = clientPlugins.find((item) => item.id === plugin.id)
-              const hasPanel = clientEntry !== undefined && clientEntry.slots.includes('settings.section')
-              const open = managing === plugin.id
+              const studio = plugin.contributes.studio
+              const hasPanel = studio ? (!plugin.active || studio.slots.includes('settings.section')) : clientEntry?.slots.includes('settings.section')
+              const open = managing === key
+              const switching = studio && !plugin.active && plugins.some(item => item.id === plugin.id && item.active)
+              const panelLabel = open ? t('收起设置面板') : studio && !plugin.active ? t('预览插件') : t('打开设置面板')
+              const startLabel = switching ? t('切换到此版本') : t('启动插件')
               return (
-                <div key={key}>
+                <div key={key} data-extension={key}>
                   <div className="mrow ext-row">
                     <span className="mic">⬡</span>
                     <div className="ext-main">
@@ -3330,25 +3325,25 @@ function PluginSection() {
                         </span>
                       </div>
                       <div className="msrc ext-desc">
-                        {t('工具')}：{tools.length === 0 ? t('无') : tools.join('、')} · {t('提示段')}：{prompts.length === 0 ? t('无') : prompts.join('、')}
+                        {studio ? 'SDK 2 · ' + (studio.grants.join(' · ') || t('按需授权')) : <>{t('工具')}：{tools.length === 0 ? t('无') : tools.join('、')} · {t('提示段')}：{prompts.length === 0 ? t('无') : prompts.join('、')}</>}
                       </div>
                     </div>
-                    <span className="macts">
+                    <span className={studio ? 'macts studio-actions' : 'macts'}>
                       {hasPanel && (
                         <button
                           type="button"
-                          title={open ? t('收起设置面板') : t('打开设置面板')}
-                          aria-label={open ? t('收起设置面板') : t('打开设置面板')}
+                          title={panelLabel}
+                          aria-label={panelLabel}
                           aria-expanded={open}
-                          onClick={() => setManaging(open ? null : plugin.id)}
+                          onClick={() => setManaging(open ? null : key)}
                         >
-                          {open ? '▾' : '⚙'}
+                          {studio ? open ? t('收起') : plugin.active ? t('插件设置') : t('预览插件') : open ? '▾' : '⚙'}
                         </button>
                       )}
                       {plugin.active ? (
-                        <button type="button" title={t('停用插件')} aria-label={t('停用插件')} disabled={busy !== undefined} onClick={() => void operate('deactivate', plugin)}>⏸</button>
+                        <button type="button" title={t('停用插件')} aria-label={t('停用插件')} disabled={busy !== undefined} onClick={() => void operate('deactivate', plugin)}>{studio ? t('停用插件') : '⏸'}</button>
                       ) : (
-                        <button type="button" title={t('启动插件')} aria-label={t('启动插件')} disabled={busy !== undefined} onClick={() => void operate('activate', plugin)}>▶</button>
+                        <button type="button" title={startLabel} aria-label={startLabel} disabled={busy !== undefined} onClick={() => void operate('activate', plugin)}>{studio ? startLabel : '▶'}</button>
                       )}
                       <button type="button" title={t('卸载插件')} aria-label={t('卸载插件')} disabled={busy !== undefined} onClick={() => setUninstalling(plugin)}>✕</button>
                     </span>
@@ -3360,7 +3355,10 @@ function PluginSection() {
                     */}
                   {open && hasPanel && (
                     <div className="ext-panel">
-                      <PluginSlot plugins={clientPlugins.filter((item) => item.id === plugin.id)} slot="settings.section" />
+                      {studio ? plugin.active
+                        ? <StudioSlotView slot="settings.section" id={plugin.id} version={plugin.version} />
+                        : <StudioPreview id={plugin.id} version={plugin.version} />
+                        : <PluginSlot plugins={clientPlugins.filter((item) => item.id === plugin.id)} slot="settings.section" />}
                     </div>
                   )}
                 </div>
@@ -3373,12 +3371,12 @@ function PluginSection() {
       </div>
       <div className="warnrow" style={{ marginTop: 16 }}>
         <span className="wt">{t('安全')}</span>
-        <span>{t('安装只复制和校验插件快照，不会执行代码；首次启动也必须通过当前系统沙箱。')}</span>
+        <span>{t('安装时只校验和复制快照。启用前请核对来源和权限，切换版本可恢复该版本的配置。')}</span>
       </div>
       {uninstalling !== null ? (
         <ConfirmDialog
           title={t('卸载插件')}
-          message={t('卸载后会删除本地快照，是否继续？')}
+          message={uninstalling.contributes.studio ? t('将删除此版本的快照、配置和插件数据，保留原始媒体文件。继续卸载？') : t('卸载后会删除本地快照，是否继续？')}
           confirmLabel={t('卸载')}
           danger
           onCancel={() => setUninstalling(null)}

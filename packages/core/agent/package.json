@@ -1,6 +1,6 @@
 {
   "name": "@lcode/agent",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Lcode 骨架层：Agent 契约、活体注册表、创建/恢复工厂接缝（文档 20 §5.4）",
   "type": "module",
   "private": true,

@@ -1,3 +1,4 @@
+import { StudioSlotView } from '../components/Studio.tsx'
 import { hasUpdate, UpdateContext, useAppUpdate } from '../store/updateState.ts'
 import { FlightMark, Glyph } from './WorkspaceArt.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -839,6 +840,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
             </div>
             {/* client 插件插槽（docs/30 §9）：侧边栏底部的小面板 */}
+            <div className="studio-sidebar"><StudioSlotView slot="sidebar.bottom" /></div>
             <PluginSlot plugins={clientPlugins} slot="sidebar.bottom" />
             <div className="acct">
               <div className="av"><Glyph name="user" size={17} /></div>

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/agents-api",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "内部方法契约落地层：docs/21 §2.2 agents.*（9 个方法）。把 @lcode/agent-loop 的运行时句柄包装成方法契约",
   "type": "module",
   "private": true,

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tools",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Lcode 骨架层：作用域工具注册表 + 受守卫的执行流水线（文档 08 / 20 §5.3）",
   "type": "module",
   "private": true,

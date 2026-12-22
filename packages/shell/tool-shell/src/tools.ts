@@ -134,7 +134,7 @@ function agentIdOf(scope: unknown): string | undefined {
 }
 
 /** 本机 shell 的 argv 前缀。与 `shell-local` 的 `defaultShell` 同口径。 */
-function shellArgvFor(command: string): readonly string[] {
+export function shellArgvFor(command: string): readonly string[] {
   if (process.platform === 'win32') {
     return [process.env['COMSPEC'] ?? 'cmd.exe', '/d', '/s', '/c', command]
   }

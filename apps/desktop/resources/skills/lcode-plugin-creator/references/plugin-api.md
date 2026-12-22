@@ -1,16 +1,15 @@
-# Plugin API
+# Trusted legacy plugin API
 
 Source of truth: `packages/extension/plugin-sdk/src/protocol.ts`. If this file and the code disagree,
 **the code wins** — this document lags by design (the API is pre-stable).
 
-The plugin runs in its own utility process. `ctx` here is a proxy: every call is an async RPC to the
-host. Nothing is synchronous, and the host process objects are never exposed.
+The desktop runs these legacy modules in the application process. Registration checks constrain what appears in Lcode. They do not isolate arbitrary module code from Node. Use SDK 2 for restricted scripts. Only load trusted legacy sources.
 
 ## Entry shape
 
 ```js
 // src/index.js
-export async function activate(ctx, config) {
+export async function activate(ctx) {
   // register everything here; return a disposer
   return () => {
     // optional cleanup
@@ -20,18 +19,16 @@ export async function activate(ctx, config) {
 
 | Export | Required | Notes |
 |---|---|---|
-| `activate(ctx, config)` | yes | Called once after the host handshake. `config` is validated against `configSchema`. |
-| `deactivate()` | no | Optional. The host disposes the process regardless; use it for graceful shutdown. |
+| `activate(ctx)` | yes | Called on activation. Return a disposer for owned resources. |
 
-Do **not** call `ctx` methods at module top level. The handshake has not happened yet, and the call
-is dropped.
+Register inside `activate`. Keep module initialization free of side effects.
 
-## `ctx` — the capability proxy
+## Registration methods
 
 ```ts
 interface PluginActivationContext {
   readonly capabilities: PluginCapabilityCatalog
-  request<T>(method: string, params?: unknown): Promise<T>
+  on(event: string, handler: (payload: unknown) => void | Promise<void>): Promise<void>
 
   registerTool(
     spec: PluginToolSpec,
@@ -116,10 +113,9 @@ cannot do it; use an injected message through a tool result instead.
 
 Pick an `order` above 100 so your text lands after the persona and tool rules.
 
-### `request(method, params)`
+### Event listeners
 
-Escape hatch for methods not covered by the typed helpers. Prefer the typed methods; this exists so
-a newer host method is reachable without an SDK bump. Unknown methods reject.
+Use `await ctx.on(event, handler)` for an event named in `activation.events`. The low-level request bridge only accepts supported registration operations.
 
 ## Registration timing and lifetime
 
@@ -164,4 +160,4 @@ what was expected and what was found.
 | Dynamic per-session prompt sections | The protocol only carries a static string |
 | Depend on another plugin's service | No cross-plugin dependency in the current protocol |
 | Call host `ctx` methods directly | The proxy exposes only the capabilities above |
-| Synchronous host queries | Every host call is async RPC |
+| Generic host queries | Only supported registration methods are exposed |

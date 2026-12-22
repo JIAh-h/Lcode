@@ -1,7 +1,16 @@
-# Verification
+# Verification by runtime
 
-A plugin that typechecks is not a plugin that loads. Work through this list in order — each step
-catches a different class of failure, and later steps assume earlier ones passed.
+## SDK 2
+
+- Inspect the current host, SDK and installed versions. Verify the source directory with `plugin_verify`. Capture the rendered slots, simulated actions, problems and unchecked behavior.
+- In the desktop, install the source folder and preview before enabling. Check the request against the manifest. In preview, controls are disabled.
+- Enable and exercise controls, including persistence after restart, validation errors, refused actions, unavailable services and absence of a trusted project. Check actual output and the scope of side effects.
+- Install a higher version with the same id. Check retained settings, switching back and rejection of a faulty version. Disable while idle and during an action. Verify that panels and effects disappear. Uninstall only disposable test copies.
+- In the source repository, build the desktop main and renderer, then run `pnpm --filter @lcode/desktop smoke:studio` for the three shipped examples. The test uses a disposable profile, simulated dialogs and a local model server.
+
+## Trusted legacy plugins
+
+Run the following only for reviewed, trusted code. An isolated data directory does not isolate Node execution.
 
 ## 1. Manifest parses and validates
 
@@ -37,7 +46,7 @@ Read `src/index.js` and list every `registerTool` / `registerPromptSection` call
 ```
 registerTool({name:'hello'})        → contributes.tools must contain "hello"
 registerPromptSection('rules', ...) → contributes.promptSections must contain "rules"
-registerListener('session/end',...) → activation.events must contain "session/end"
+ctx.on('session/end',...) → activation.events must contain "session/end"
 ```
 
 A mismatch is not a warning — the host throws at activation.
@@ -68,13 +77,7 @@ export async function activate(ctx) {
 
 ## 6. Install into a scratch profile and load
 
-```sh
-# copy the plugin into a scratch install dir
-mkdir -p ~/.lcode/plugins/dev-scratch
-cp -r ./my-plugin ~/.lcode/plugins/dev-scratch/
-```
-
-Restart the host, then confirm:
+Use `plugin_verify` with approval, then the normal installer in a separate test profile. Copying a folder into the installed directory does not register it. Enable only after review. Confirm the following.
 
 - [ ] The plugin appears in the plugin list with state `active` (not `failed`)
 - [ ] The tool appears in the model's tool list

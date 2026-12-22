@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
-import { closeIndexDb } from "@lcode/session-persistence-sqlite";
+import { closeIndexDb, rebuildIndex } from "@lcode/session-persistence-sqlite";
 import { ERROR_CODES } from "@lcode/util";
 import { LocalPluginRegistry } from "./index.ts";
 
@@ -57,6 +57,27 @@ function registry(): LocalPluginRegistry {
 }
 
 describe("LocalPluginRegistry", () => {
+  it("全量重建保留各版本安装记录、启用意图和原始快照校验", async () => {
+    const source = await createLocalPlugin({
+      permissions: {},
+      contributes: { studio: { sdk: 2, slots: ["settings.section"], grants: ["usage"] } },
+    })
+    const instance = registry()
+    const first = await instance.install({ source: { kind: "local", path: source } })
+    const file = join(source, "lcode.json")
+    const manifest = JSON.parse(await readFile(file, "utf8"))
+    await writeFile(file, JSON.stringify({ ...manifest, version: "1.3.0" }))
+    const next = await instance.install({ source: { kind: "local", path: source } })
+    await instance.selectStudio(next)
+    const before = instance.list()
+    expect(before.map(item => item.state)).toEqual(["installed", "enabled"])
+    rebuildIndex({ home })
+    expect(instance.list()).toEqual(before)
+    await expect(instance.activationSource(next)).resolves.toMatchObject({ manifest: { version: "1.3.0" } })
+    await writeFile(join(before[0]!.installPath, "dist", "index.js"), "changed")
+    await expect(instance.activationSource(first)).rejects.toThrow("修改")
+  })
+
   /*
    * 回归：连接被外部关闭后，同一个注册表实例仍要能查询。
    *

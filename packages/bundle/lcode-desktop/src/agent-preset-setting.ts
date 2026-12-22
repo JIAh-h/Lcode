@@ -187,20 +187,11 @@ export function registerSessionPresets(input: {
   const CREATOR_GUIDE = [
     '## 创造模式',
     '',
-    '这个会话可以**制造可安装的扩展**，而不只是改代码：',
-    '',
-    '- **插件**：加工具、注入提示词、监听事件。用 `run_code` 写，按 `lcode-plugin-creator` 技能的规范打包。',
-    '- **技能**：把重复流程固化成 SKILL.md（用户级 `~/.lcode/skills/`，项目级 `<workspace>/.lcode/skills/`）。',
-    '',
-    '**先判断形态**：只需"一套提示词/流程"就造技能；要执行代码（读文件、跑命令、联网）才造插件。',
-    '',
-    '**四条红线**（违反任一条都装不上）：',
-    '1. `lcode.json` 的 `contributes` 必须列出你注册的每一项；',
-    '2. 注册写在 `activate()` 里，不能放在模块顶层；',
-    '3. 自己创建的资源（定时器、子进程、watcher）必须返回 disposer；',
-    '4. `entry` 必须指向能在纯 Node 下 `import()` 的 JS，不能是 TS 源码。',
-    '',
-    '**不要声称"能用了"**：装进 `~/.lcode/plugins/<id>/`、重启、确认工具出现在清单里，才算验证过。',
+    '创作前调用 plugin_inspect 查看当前产品，严格按返回的 manifest 和 contract 编写，清单版本与 SDK 版本独立。可用 example=wallpaper、usage、checks 读取随应用发布的 SDK 2 样例。旧教程和运行时冲突时以运行时为准。',
+    '仅复用步骤时创建 Skill。需要交互时优先 SDK 2 插件，按 lcode-plugin-creator 技能创建 lcode.json、package.json、index.js。只申请实际需要的权限。',
+    'SDK 2 使用纯 JS render(ctx) 和生成器 action(ctx,name)，无需 import 或 activate。不能直接调用 Node、DOM、网络、window.lcode 或私有 IPC。',
+    '修改已有插件时保留 id 并提升版本，保留原包。先在工作区开发并运行 plugin_verify，按 problems 修复。报告模拟操作和未验证项。经用户同意调用 plugin_install 并核对 enabled。',
+    '旧版工具、提示段、事件或路由插件属于可信代码，启用前说明风险。禁止声称未运行的界面或外部操作已验证。',
   ].join('\n')
 
   const unregisterGuide = input.ctx.get('systemPrompt').context(

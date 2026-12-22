@@ -1,4 +1,5 @@
-import { app, BrowserWindow, Menu, ipcMain, dialog, session, shell, protocol } from "electron";
+import { Notification, app, BrowserWindow, Menu, ipcMain, dialog, session, shell, protocol } from "electron";
+import { dailyUsage, studioEffect, type StudioSlot } from '@lcode/lcode-desktop'
 import type { ImageAttachmentWriter } from "@lcode/lcode-desktop";
 import type { IpcMainInvokeEvent, OpenDialogOptions } from "electron";
 import { execFile } from "node:child_process";
@@ -1298,6 +1299,11 @@ async function agentRuntime(): Promise<AgentRuntime> {
       };
       return createAgentRuntime({
         services: feature.services,
+        confirmPlugin: async ref => confirmPluginActivation(await agentRuntime(), ref),
+        confirmLegacyCheck: async label => (await dialog.showMessageBox({ type: 'warning', title: '验证旧版插件',
+          message: label, detail: '验证会在应用进程中运行此插件的代码。只允许来自可信来源的插件。',
+          buttons: ['取消', '允许运行'], defaultId: 0, cancelId: 0 })).response === 1,
+        onPluginChange: id => notifyPluginsChanged('install', id),
         approval: createApprovalService({ channel: approvalChannel }),
         builtinSkillsDir: join(__dirname, "skills"),
         fsWorkerSource: readFsWorkerSource(),
@@ -1765,7 +1771,7 @@ function registerPluginAssetProtocol(): void {
       if (pluginId === '' || assetPath === '') return new Response(null, { status: 404 });
 
       const rt = await agentRuntime();
-      const entry = rt.plugins.list().find((item) => item.id === pluginId);
+      const entry = rt.plugins.list().find((item) => item.id === pluginId && item.state === 'enabled' && !item.contributes.studio);
       if (entry === undefined) return new Response(null, { status: 404 });
       /*
        * **未启用的插件也不伺服资源**（与 DSH 一致：未激活的包返回 404）。
@@ -1868,21 +1874,22 @@ ipcMain.handle('lcode:plugins.inspect', async () => (await agentRuntime()).plugi
  * 而不是 import，是为了不让 Electron 主进程额外依赖那个包（装配发生在 bundle 层）。
  */
 const DISABLED_BUNDLES_KEY = 'plugins.disabled';
+// MCP 管理页依赖常驻的 mcp 服务，核心装配项也必须始终存在。
+const optionalBundles = new Set(['web-provider', 'lsp-provider']);
 
 ipcMain.handle('lcode:plugins.disabled.list', async () => {
   const rt = await agentRuntime();
-  const found = rt.ctx.get('settings').get(DISABLED_BUNDLES_KEY);
-  const value = found?.value;
-  return Array.isArray(value) ? value.filter((item: unknown): item is string => typeof item === 'string') : [];
+  const value = rt.services.readSetting(DISABLED_BUNDLES_KEY);
+  return Array.isArray(value) ? value.filter(item => optionalBundles.has(item)) : [];
 });
 
 ipcMain.handle('lcode:plugins.disabled.set', async (_event, input: unknown) => {
   const record = (input ?? {}) as { disabled?: unknown };
-  if (!Array.isArray(record.disabled) || !record.disabled.every((item) => typeof item === 'string')) {
-    throw new Error('disabled 必须是字符串数组');
+  if (!Array.isArray(record.disabled) || !record.disabled.every((item) => typeof item === 'string' && optionalBundles.has(item))) {
+    throw new Error('只能切换可选内置能力');
   }
   const rt = await agentRuntime();
-  await rt.ctx.get('settings').set(DISABLED_BUNDLES_KEY, record.disabled);
+  await rt.services.settings.setByKey(DISABLED_BUNDLES_KEY, [...new Set(record.disabled)]);
   return { ok: true, note: '设置已保存，重启应用后生效' };
 });
 
@@ -1981,6 +1988,7 @@ ipcMain.handle('lcode:plugins.clientBundles', async () => {
     // 与 host 侧同一条路径拼接规则；manifest 已保证 entry 是包内 ./ 相对路径
     const file = join(entry.installPath, client.entry);
     try {
+      await rt.plugins.source(entry)
       const info = statSync(file);
       if (!info.isFile() || info.size > CLIENT_BUNDLE_MAX_BYTES) {
         log.warn("plugins", "跳过 client 入口", { plugin: entry.id, file });
@@ -2061,9 +2069,76 @@ ipcMain.handle('lcode:plugins.install', async (_e: IpcMainInvokeEvent, input: un
   notifyPluginsChanged('install', installed.id);
   return { installed, plugins: publicPlugins(rt) };
 });
+let usageRefresh: ReturnType<typeof setTimeout> | undefined
+function invalidateStudio() {
+  clearTimeout(usageRefresh)
+  usageRefresh = setTimeout(() => pushToRenderer('lcode:studio.changed', {}), 180)
+}
+
+ipcMain.handle('lcode:studio', async (e, input: unknown) => {
+  if (e.senderFrame !== e.sender.mainFrame || !input || typeof input !== 'object') throw Error('插件请求无效')
+  const req = input as Record<string, unknown>
+  const rt = await agentRuntime()
+  const host = rt.plugins.studio
+  const list = host.list()
+  const usage = () => dailyUsage(rt.services.home)
+  if (req.op === 'list') {
+    const rows = list.some(item => item.grants.includes('usage')) ? usage() : []
+    return Promise.all(list.map(async ref => {
+      try { return await host.view(ref, rows) }
+      catch (err) { return { id: ref.id, version: ref.version, error: String(err) } }
+    }))
+  }
+  const ref = pluginRef(req)
+  if (req.op === 'preview') return host.preview(await rt.plugins.source(ref))
+  if (typeof req.slot !== 'string' || !['theme', 'sidebar.bottom', 'conversation.top', 'settings.section'].includes(req.slot)) throw Error('未知插件位置')
+  const slot = req.slot as StudioSlot
+  if (req.op === 'change' && typeof req.key === 'string') {
+    await host.change(ref, slot, req.key, req.value, async () => {
+      const file = await dialog.showOpenDialog({ title: ref.id + ' · 选择背景素材', properties: ['openFile'],
+        filters: [{ name: '图片与视频', extensions: ['png','jpg','jpeg','gif','webp','mp4','webm'] }] })
+      return file.filePaths[0]
+    })
+    invalidateStudio()
+    return
+  }
+  if (req.op !== 'act' || typeof req.action !== 'string') throw Error('未知插件操作')
+  const sessionId = typeof req.sessionId === 'string' ? req.sessionId : ''
+  const granted = list.find(item => item.id === ref.id)?.grants
+  const output = await host.act(ref, slot, req.action, granted?.includes('usage') ? usage() : [], (effect, signal) =>
+    studioEffect(rt, sessionId, effect, signal, {
+      async approve(op, target) {
+        const result = await dialog.showMessageBox({
+          type: 'question', buttons: ['取消', '仅允许这一次'], defaultId: 0, cancelId: 0,
+          title: '插件请求授权', message: ref.id + ' · ' + op, detail: target,
+        })
+        return result.response === 1
+      },
+      notify(body) { if (Notification.isSupported()) new Notification({ title: ref.id, body }).show() },
+    }))
+  invalidateStudio()
+  return output
+})
+
+async function confirmPluginActivation(rt: AgentRuntime, ref: PluginRef) {
+  const { manifest } = await rt.plugins.source(ref)
+  const spec = manifest.contributes.studio
+  const prev = rt.plugins.studio.list().find(p => p.id === ref.id)
+  const confirmation = await dialog.showMessageBox({
+    type: spec ? 'question' : 'warning', buttons: ['取消', '确认启用'], defaultId: 0, cancelId: 0,
+    title: '启用插件', message: ref.id + '  ' + (prev ? prev.version + ' → ' : '') + ref.version,
+    detail: (spec ? 'SDK 2 · 受限脚本，外部操作另行确认。\n授权项 ' + spec.grants.join('、') +
+      (prev ? '\n旧版本权限 ' + prev.permissions.join('、') : '') : '旧版插件运行在应用进程内，请仅启用可信来源。') +
+      '\n' + JSON.stringify(manifest.permissions),
+  })
+  return confirmation.response === 1
+}
+
 ipcMain.handle('lcode:plugins.activate', async (_e: IpcMainInvokeEvent, input: unknown) => {
   const rt = await agentRuntime();
-  await rt.plugins.activate(pluginRef(input));
+  const ref = pluginRef(input)
+  if (!await confirmPluginActivation(rt, ref)) throw Error('已取消启用')
+  await rt.plugins.activate(ref);
   notifyPluginsChanged('activate', pluginRef(input).id);
   return publicPlugins(rt);
 });
@@ -2092,6 +2167,7 @@ ipcMain.handle('lcode:plugins.uninstall', async (_e: IpcMainInvokeEvent, input: 
  */
 function notifyPluginsChanged(kind: 'install' | 'activate' | 'deactivate' | 'uninstall', id: string): void {
   pushToRenderer('lcode:plugins.changed', { kind, id });
+  invalidateStudio()
 }
 
 /** 把一条消息推给所有窗口 */
@@ -2164,6 +2240,7 @@ async function ensureSessionWatch(sessionId: string): Promise<void> {
       pushToRenderer("lcode:session.changed", { session_id: sessionId });
     }
     // 结构与表面事件**即时**推：它们是 UI 的骨架，攒批会让"正在做什么"看起来卡住
+    if (event.type === "turn/end" || event.type === "assistant/message") invalidateStudio()
     pushToRenderer("lcode:session.event", { session_id: sessionId, event });
   });
   sessionWatch.set(sessionId, dispose);

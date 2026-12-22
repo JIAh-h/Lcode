@@ -1,0 +1,251 @@
+import product from '../package.json' with { type: 'json' }
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ReplayLlmAdapter } from '@lcode/llm-replay'
+import { normalizePath } from '@lcode/util'
+import { createAgentRuntime, type AgentRuntime } from './agent-runtime.ts'
+import { studioEffect } from './studio-services.ts'
+import { verifyPluginInSandbox } from './plugin-verify.ts'
+
+const templates = fileURLToPath(new URL('../../../../apps/desktop/resources/skills/lcode-plugin-creator/templates/', import.meta.url))
+let home: string
+let rt: AgentRuntime
+const ref = { id: 'demo.wallpaper', version: '1.0.0' }
+const approve = vi.fn(async () => true)
+beforeEach(async () => {
+  home = normalizePath(await mkdtemp(join(tmpdir(), 'lcode-studio-')))
+  approve.mockReset().mockResolvedValue(true)
+  rt = await createAgentRuntime({
+    home, builtinSkillsDir: join(templates, '../..'), confirmPlugin: approve,
+    web: { fetch: async () => { throw Error('测试中禁止外部请求') }, search: async () => { throw Error('测试中禁止外部搜索') } },
+  })
+})
+afterEach(async () => {
+  await rt.dispose()
+  await rm(home, { recursive: true, force: true, maxRetries: 5 })
+})
+async function draft(version: string, entry?: string, studio?: object, permissions?: object) {
+  const path = join(home, 'draft-' + version)
+  const template = join(templates, 'studio-wallpaper')
+  await mkdir(path)
+  const m = JSON.parse(await readFile(join(template, 'lcode.json'), 'utf8'))
+  if (studio) m.contributes.studio = studio
+  if (permissions) m.permissions = permissions
+  await writeFile(join(path, 'lcode.json'), JSON.stringify({ ...m, version }))
+  await writeFile(join(path, 'package.json'), '{"type":"module"}')
+  await writeFile(join(path, 'index.js'), entry ?? await readFile(join(template, 'index.js'), 'utf8'))
+  return rt.plugins.installLocal(path)
+}
+
+describe('创造模式 SDK 2', () => {
+  it.each(['wallpaper', 'checks', 'usage'])('独立临时安装与行为验证 %s', async name => {
+    const result = await verifyPluginInSandbox({ path: join(templates, 'studio-' + name), realHome: home })
+    expect(result.activationError).toBeUndefined()
+    expect(result.views).toContain('settings.section')
+    if (name === 'checks') expect(result.simulatedActions).toContain('conversation.top/run')
+    expect(rt.plugins.list()).toEqual([])
+  })
+
+  it('真实工具按会话工作区发现、试用和安装，拒绝后不启动', async () => {
+    const { session_id } = await rt.sessions.create({ cwd: normalizePath(templates) })
+    await rt.ctx.get('permissionPresets').set('完全访问')
+    const invoke = async (name: string, args: Record<string, string>) => {
+      const result = await rt.ctx.get('tools').execute({ name, arguments: JSON.stringify(args), callId: name }, {
+        signal: new AbortController().signal, scope: { sessionId: session_id, agentId: session_id },
+      })
+      expect(result.ok, JSON.stringify(result)).toBe(true)
+      return result.value
+    }
+    const catalog = await invoke('plugin_inspect', {})
+    expect(catalog).toMatchObject({
+      product: product.version, sdk: 2,
+      manifest: { $schema: 'https://lcode.dev/schema/plugin-1.json', entry: './index.js', contributes: { studio: { sdk: 2 } } },
+      contract: { media: expect.stringContaining('background'), usage: expect.stringContaining('cached'), check: expect.stringContaining('exitCode') },
+    })
+    expect(catalog).not.toHaveProperty('template')
+    expect(await invoke('plugin_inspect', { example: 'checks' })).toMatchObject({ template: { 'index.js': expect.stringContaining('function* action') } })
+    expect(await invoke('plugin_verify', { path: 'studio-checks' })).toMatchObject({ passed: true, simulatedActions: ['conversation.top/run'] })
+    approve.mockResolvedValueOnce(false)
+    expect(await invoke('plugin_install', { path: 'studio-checks' })).toMatchObject({ enabled: false })
+    expect(rt.plugins.studio.list()).toHaveLength(0)
+    expect(await invoke('plugin_install', { path: 'studio-wallpaper' })).toMatchObject({ enabled: true })
+    expect(rt.plugins.studio.list()).toHaveLength(1)
+  })
+
+  it('自检覆盖选取媒体后的视图，拒绝将背景放进控件数组', async () => {
+    await draft('1.0.0', `function render(ctx) {
+      if (ctx.slot === 'theme') return { nodes: ctx.config.pick ? [{ type: 'background', label: '无效' }] : [] }
+      return { nodes: [{ type: 'media', key: 'pick', label: '选择' }] }
+    }`)
+    const checked = await verifyPluginInSandbox({ path: join(home, 'draft-1.0.0'), realHome: home })
+    expect(checked.activationError).toContain('控件')
+    expect(rt.plugins.studio.list()).toHaveLength(0)
+  })
+
+  it('检验插件时使用非空用量触发条件分支', async () => {
+    await draft('1.0.0', `function render(ctx) {
+      return { nodes: ctx.usage.length ? [{ type: 'stat' }] : [] }
+    }`, { sdk: 2, slots: ['sidebar.bottom'], grants: ['usage'] })
+    const checked = await verifyPluginInSandbox({ path: join(home, 'draft-1.0.0'), realHome: home })
+    expect(checked.activationError).toContain('label')
+  })
+
+  it('版本升级保留原配置，异常版本不覆盖旧版，回退可用', async () => {
+    const p = rt.plugins
+    await p.activate(await draft('1.0.0'))
+    await p.studio.change(ref, 'settings.section', 'opacity', 61, async () => undefined)
+    const newer = await draft('1.1.0')
+    await p.activate(newer)
+    expect((await p.studio.view(newer)).config.opacity).toBe(61)
+    await p.studio.change(newer, 'settings.section', 'opacity', 48, async () => undefined)
+    const broken = await draft('1.2.0', 'function render() { return { nodes: [{type:"bad"}] } }')
+    await expect(p.activate(broken)).rejects.toThrow('控件')
+    expect(p.list().filter(x => x.state === 'enabled').map(x => x.version)).toEqual(['1.1.0'])
+    await p.activate(ref)
+    expect((await p.studio.view(ref)).config.opacity).toBe(61)
+    await expect(p.studio.view(newer)).rejects.toThrow('未启用')
+    await expect(p.studio.change(ref, 'settings.section', 'opacity', 999, async () => undefined)).rejects.toThrow('约束')
+    expect(p.inspect().map(x => x.version)).toEqual(['1.0.0'])
+  })
+
+  it('费用按模型、缓存命中和输出计价，缺失信息或费率格式错误不会被当作零费用', async () => {
+    const plugin = await rt.plugins.installLocal(join(templates, 'studio-usage'))
+    await rt.plugins.activate(plugin)
+    const host = rt.plugins.studio
+    const read = async () => (await host.view(plugin, [
+      { model: 'local/m', input: 1000000, output: 100000, cached: 500000, missing: 0 },
+      { model: 'remote/n', input: 25, output: 0, cached: 0, missing: 1 },
+    ])).views['sidebar.bottom']!.nodes
+    expect(await read()).toContainEqual(expect.objectContaining({ label: 'local/m', value: '1100000 tok · 费用未知' }))
+    await host.change(plugin, 'settings.section', 'prices', '{"local/m":[20,2,30]}', async () => undefined)
+    const rows = await read()
+    expect(rows).toContainEqual({ type: 'stat', label: '已统计费用', value: '¥14.0000' })
+    expect(rows).toContainEqual(expect.objectContaining({ label: '已达到每日费用提醒阈值' }))
+    expect(rows).toContainEqual(expect.objectContaining({ label: '部分费率或用量缺失，合计不完整' }))
+    await host.change(plugin, 'settings.section', 'prices', '[1]', async () => undefined)
+    expect(await read()).toEqual([expect.objectContaining({ type: 'notice', label: expect.stringContaining('JSON') })])
+  })
+
+  it('限制脚本时间且不暴露应用、文件、网络或渲染器对象', async () => {
+    const hostile = await draft('1.0.0', 'function render(){while(true){}}')
+    await expect(rt.plugins.activate(hostile)).rejects.toThrow('插件执行失败')
+    const safe = await draft('1.1.0', 'function render(){return {nodes:[{type:"text",label:[typeof process,typeof document,typeof fetch,typeof require,typeof window].join(",")}]}}')
+    await rt.plugins.activate(safe)
+    expect((await rt.plugins.studio.view(safe)).views.theme?.nodes[0]?.label).toBe(Array(5).fill('undefined').join(','))
+  })
+
+  it('不接受混合宿主、未知权限或复合命令', async () => {
+    await expect(draft('1.0.0', undefined, { sdk: 2, slots: ['theme'], grants: ['all'] })).rejects.toThrow()
+    await expect(draft('1.0.1', undefined, undefined, { spawn: { allow: ['node --test && echo hi'] } })).rejects.toThrow()
+    await expect(draft('1.0.2', undefined, undefined, { spawn: { allow: ['node --test --help'] } })).rejects.toThrow()
+    const legacyDir = join(home, 'mixed')
+    await mkdir(legacyDir)
+    const manifest = JSON.parse(await readFile(join(templates, 'studio-wallpaper', 'lcode.json'), 'utf8'))
+    manifest.contributes.tools = ['demo']
+    await writeFile(join(legacyDir, 'lcode.json'), JSON.stringify(manifest))
+    await writeFile(join(legacyDir, 'package.json'), '{"type":"module"}')
+    await writeFile(join(legacyDir, 'index.js'), 'export function activate() {}')
+    await expect(rt.plugins.installLocal(legacyDir)).rejects.toThrow('tools')
+    const v1 = await draft('1.1.0')
+    await rt.plugins.activate(v1)
+    const item = rt.plugins.list()[0]!
+    await writeFile(join(item.installPath, 'index.js'), 'bad')
+    await expect(rt.plugins.activate(v1)).rejects.toThrow('修改')
+  })
+
+  it.each(['check', 'fetch', 'read', 'model', 'save', 'notify'])('未授权 %s 不进入宿主', async op => {
+    const script = 'function render(){return {nodes:[{type:"button",label:"run",action:"test"}]}}\n' +
+      'function* action(){yield ' + JSON.stringify({ op, value: op === 'save' ? { x: 2 } : 'https://example.org' }) + '}'
+    await rt.plugins.activate(await draft('1.0.0', script))
+    const io = vi.fn()
+    await expect(rt.plugins.studio.act(ref, 'settings.section', 'test', [], io)).rejects.toThrow('未授权')
+    expect(io).not.toHaveBeenCalled()
+  })
+
+  it('在动作等待时停用，取消服务和后续写入', async () => {
+    const plugin = await rt.plugins.installLocal(join(templates, 'studio-checks'))
+    await rt.plugins.activate(plugin)
+    const call = rt.plugins.studio.act(plugin, 'conversation.top', 'run', [], async (_, signal) => {
+      await rt.plugins.deactivate(plugin)
+      expect(signal.aborted).toBe(true)
+      return { exitCode: 0 }
+    })
+    await expect(call).rejects.toThrow()
+    await rt.plugins.activate(plugin)
+    expect((await rt.plugins.studio.view(plugin)).views['conversation.top']?.nodes).toHaveLength(1)
+  })
+
+  it('通过已声明的能力读取项目文件、请求网络、使用当前模型和保存结果', async () => {
+    const { session_id } = await rt.sessions.create({ cwd: home })
+    rt.ctx.get('workspaceTrust').setTrusted(home, true)
+    await writeFile(join(home, 'probe.txt'), 'from-file')
+    const adapter = new ReplayLlmAdapter({ provider: 'custom', model: 'studio-model', chunks: [
+      { type: 'done', message: { role: 'assistant', content: [{ type: 'text', text: 'from-model' }] } },
+    ] })
+    rt.ctx.get('llm').register(adapter)
+    await rt.ctx.get('agentDefaultModel').set({ provider: 'custom', model: 'studio-model' })
+    const fetch = vi.spyOn(rt.ctx.get('web'), 'fetch').mockResolvedValue({
+      url: 'https://example.org/', finalUrl: 'https://example.org/', status: 200, title: 'sample',
+      contentType: 'text/plain', text: 'from-web', truncated: false, fetchedAt: 1,
+    })
+    const source = `
+      function render(ctx) { return { nodes: [
+        { type: 'button', label: 'run', action: 'run' },
+        { type: 'text', label: ctx.storage.summary ?? '' }
+      ] } }
+      function* action() {
+        const read = yield { op: 'read', value: 'probe.txt' }
+        const resp = yield { op: 'fetch', value: 'https://example.org/' }
+        const reply = yield { op: 'model', value: 'summarize' }
+        const summary = [read, resp.text, reply.text].join('/')
+        yield { op: 'save', value: { summary } }
+        yield { op: 'notify', value: summary }
+        return summary
+      }`
+    const plugin = await draft('1.0.0', source, { sdk: 2, slots: ['settings.section'], grants: ['model','notify','storage'] },
+      { fs: { read: ['probe.txt'] }, network: { domains: ['example.org'] } })
+    await rt.plugins.activate(plugin)
+    const ui = { approve, notify: vi.fn() }
+    const result = await rt.plugins.studio.act(plugin, 'settings.section', 'run', [],
+      (effect, signal) => studioEffect(rt, session_id, effect, signal, ui))
+    expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ redirectPolicy: { allowedHosts: ['example.org'] } }))
+    expect(approve).toHaveBeenCalledTimes(3)
+    expect(adapter.remaining).toBe(0)
+    expect(result).toBe('from-file/from-web/from-model')
+    expect(ui.notify).toHaveBeenCalledWith(result)
+    await rt.plugins.deactivate(plugin)
+    await rt.plugins.activate(plugin)
+    expect((await rt.plugins.studio.view(plugin)).views['settings.section']?.nodes[1]?.label).toBe(result)
+    await rt.plugins.uninstall(plugin)
+    await expect(readFile(join(home, 'plugin-data', ref.id, '1.0.0.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('只读、计划模式以及授权期间撤销信任都不启动项目命令', async () => {
+    const { session_id } = await rt.sessions.create({ cwd: home })
+    const trust = rt.ctx.get('workspaceTrust')
+    trust.setTrusted(home, true)
+    const shell = vi.spyOn(rt.ctx.get('shell'), 'run')
+    const run = () => studioEffect(rt, session_id, { op: 'check', value: 'node --test' },
+      new AbortController().signal, { approve, notify: vi.fn() })
+    await rt.ctx.get('permissionPresets').set('只读')
+    await expect(run()).rejects.toThrow('只读')
+    await rt.ctx.get('permissionPresets').set('完全访问')
+    rt.ctx.get('planMode').enter(session_id)
+    await expect(run()).rejects.toThrow('计划模式')
+    expect(approve).not.toHaveBeenCalled()
+    rt.ctx.get('planMode').cancel(session_id)
+    approve.mockImplementationOnce(async () => { trust.setTrusted(home, false); return true })
+    await expect(run()).rejects.toThrow('变化')
+    expect(shell).not.toHaveBeenCalled()
+  })
+
+  it('拒绝授权时不执行网络或工作区操作', async () => {
+    const ui = { approve: async () => false, notify: vi.fn() }
+    const signal = new AbortController().signal
+    await expect(studioEffect(rt, '', { op: 'fetch', value: 'https://example.org' }, signal, ui)).rejects.toThrow('拒绝')
+    await expect(studioEffect(rt, '', { op: 'check', value: 'node --test' }, signal, ui)).rejects.toThrow('信任')
+  })
+})
