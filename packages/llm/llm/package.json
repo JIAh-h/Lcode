@@ -1,6 +1,6 @@
 {
   "name": "@lcode/llm",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Lcode 能力层接口：模型供应商适配器（LlmAdapter）与注册表（文档 18 / 20 §6.2）",
   "type": "module",
   "private": true,

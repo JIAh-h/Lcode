@@ -81,8 +81,10 @@ if (!process.versions.electron) {
     const check = '[data-plugin="demo.checks"]'
     const ref = id => ({ id: 'demo.' + id, version: require(join(templates, 'studio-' + id, 'lcode.json')).version })
     await until('!!window.lcode?.studio && !!document.querySelector(".shell")')
+    const services = ['git', 'project', 'github', 'gitlab', 'release']
+    const release = '[data-plugin="demo.release"]'
     if (stage === 'first') {
-      for (const id of ['wallpaper', 'usage', 'checks']) {
+      for (const id of ['wallpaper', 'usage', 'checks', ...services]) {
         await api('plugins.install', { path: join(templates, 'studio-' + id) })
       }
       assert.deepEqual(await api('plugins.disabledList'), [])
@@ -100,6 +102,17 @@ if (!process.versions.electron) {
         await until(select(prefix + '.studio-panel[data-slot="settings.section"] :is(button,input,select):enabled') + ' != null')
         console.log('安装、设置页预览、确认启用', id)
       }
+      for (const id of services) {
+        const prefix = '[data-extension="demo.' + id + '@' + ref(id).version + '"] '
+        await click(prefix + '[aria-label="启动插件"]:enabled')
+        await until(select(prefix + '[aria-label="停用插件"]:enabled') + ' != null')
+      }
+      await click('[data-extension="demo.release@1.0.0"] [aria-label="打开设置面板"]')
+      await until(select(release) + '?.innerText.includes("多个提供方")')
+      const picker = select(release + ' option[value="demo.gitlab"]') + '.parentNode'
+      await js('(()=>{ const s=' + picker + '; s.value="demo.gitlab"; s.dispatchEvent(new Event("change",{bubbles:true})) })()')
+      await until('(' + picker + ').value === "demo.gitlab" && !' + select(release) + '.innerText.includes("多个提供方")')
+      console.log('设置页识别多个服务提供方，已选择 GitLab')
       await click('.setclose')
       await until('!document.querySelector(".setclose")')
       await click(wall + ' [data-key="wall"]')
@@ -194,17 +207,27 @@ if (!process.versions.electron) {
       assert.ok(approvals[2].includes('node --test'))
       assert.ok(approvals[3].includes('pnpm run typecheck'))
       console.log('项目检查 · 拒绝、真实失败、修复后测试与类型检查通过')
+      assert.equal(spawnSync('git', ['init', '-q'], { cwd: project, windowsHide: true }).status, 0)
+      await click(release + ' [data-action="draft"]')
+      await until(select(release) + '?.innerText.includes("GitLab · 本地草稿")')
+      const draft = await js(select(release) + '.innerText')
+      assert.match(draft, /sample.test.cjs/)
+      assert.match(draft, /测试通过/)
+      console.log('真实项目变更、项目检查和平台服务组合通过')
     } else {
       await until('document.querySelector(".studio-wall img")?.naturalWidth > 0 && document.querySelector(".studio-wall").style.opacity === "0.62"')
       await until(select(fee) + '?.innerText.includes("已达到每日费用提醒阈值")')
       await until('document.querySelector(".studio-wall")?.style.filter === "blur(7px)"')
       assert.deepEqual(await api('plugins.disabledList'), ['lsp-provider'])
       assert.equal((await api('runtime.composition')).entries.some(item => item.id === 'lsp-provider'), false)
-      assert.deepEqual((await api('plugins.list')).filter(p => p.active).map(p => p.id).sort(), ['demo.checks', 'demo.usage', 'demo.wallpaper'])
-      for (const id of ['wallpaper', 'checks', 'usage']) await api('plugins.deactivate', ref(id))
+      const installed = ['wallpaper', 'checks', 'usage', ...services]
+      assert.deepEqual((await api('plugins.list')).filter(p => p.active).map(p => p.id).sort(), installed.map(id => ref(id).id).sort())
+      const info = (await api('studio.request', { op: 'list' })).find(row => row.id === ref('release').id)
+      assert.equal(info.services.requires.find(d => d.key === 'hosting.release/draft').provider, 'demo.gitlab')
+      for (const id of installed) await api('plugins.deactivate', ref(id))
       await until('!document.querySelector(".studio-wall, [data-plugin]")')
       assert.equal((await api('studio.request', { op: 'list' })).length, 0)
-      for (const id of ['wallpaper', 'checks', 'usage']) {
+      for (const id of installed) {
         await api('plugins.uninstall', ref(id))
         assert.equal(fs.existsSync(join(root, 'home', 'plugin-data', ref(id).id, ref(id).version + '.json')), false)
       }

@@ -44,3 +44,8 @@
 .studio-panel[data-slot="conversation.top"] { margin: 0; max-height: 32vh; }
 .studio-panel[data-slot="conversation.top"] button { padding: 8px 12px; background: var(--accent-weak); }
 #root:has(.studio-wall) .content .stream { background: color-mix(in srgb, var(--bg-canvas) 25%, transparent); }
+
+.studio-services, .studio-dependency { display: grid; gap: 8px; }
+.studio-services code { display: block; margin-top: 4px; font-size: 12px; color: var(--text-secondary); }
+.studio-dependency { padding-block: 6px; border-bottom: 1px solid var(--border-subtle); }
+.studio-services summary { cursor: pointer; color: var(--accent); }

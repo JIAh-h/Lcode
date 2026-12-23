@@ -54,7 +54,7 @@ if (!process.versions.electron) {
   const feed = createServer((req, res) => {
     const url = req.url.split('?')[0]
     if (url === '/latest.yml') {
-      res.end(JSON.stringify({ version: '0.1.4', files: [{ url: 'fixture.exe', sha512, size: body.length }], path: 'fixture.exe', sha512 }))
+      res.end(JSON.stringify({ version: '0.1.7', files: [{ url: 'fixture.exe', sha512, size: body.length }], path: 'fixture.exe', sha512 }))
     } else if (url === '/fixture.exe') {
       report.packages++
       res.setHeader('Content-Length', body.length)
@@ -65,7 +65,7 @@ if (!process.versions.electron) {
   })
   app.disableHardwareAcceleration()
   Object.defineProperty(app, 'isPackaged', { value: true })
-  app.getVersion = () => '0.1.3'
+  app.getVersion = () => '0.1.6'
   app.whenReady().then(async () => {
     feed.listen(0, '127.0.0.1')
     await once(feed, 'listening')
@@ -89,10 +89,10 @@ if (!process.versions.electron) {
     assert.equal(checked.status, 'available', JSON.stringify(checked))
     if (autoUpdater.downloadPromise) await autoUpdater.downloadPromise
     if (mode !== 'check') {
-      await invoke('install("0.1.4")')
-      await invoke('download("0.1.3")')
+      await invoke('install("0.1.7")')
+      await invoke('download("0.1.6")')
       assert.equal(report.packages, 0)
-      await invoke('download("0.1.4")')
+      await invoke('download("0.1.7")')
       const state = await invoke('state()')
       assert.equal(state.status, 'downloaded', JSON.stringify(state))
       assert.equal((await invoke('check()')).status, 'downloaded')
@@ -101,7 +101,7 @@ if (!process.versions.electron) {
       fs.writeFileSync(path.join(data, 'result.json'), JSON.stringify(report))
       feed.close()
     })
-    if (mode === 'install' || mode === 'cancel') await invoke('install("0.1.4")')
+    if (mode === 'install' || mode === 'cancel') await invoke('install("0.1.7")')
     if (mode !== 'install') win.close()
   }).catch(err => {
     console.error(err)

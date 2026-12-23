@@ -116,7 +116,7 @@ jobs:
         timeout-minutes: 5
         run: pnpm --filter @lcode/desktop smoke:studio
 
-      - name: 真实安装器从 v0.1.5 升级并读取已有会话
+      - name: 真实安装器从 v0.1.6 升级并读取已有会话
         timeout-minutes: 8
         shell: pwsh
         env:
@@ -124,10 +124,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '需要临时 Windows runner' }
-          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.5.exe'
+          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.6.exe'
           $dest = Join-Path $env:RUNNER_TEMP 'LcodeUpgrade'
-          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.5/Lcode-Setup-0.1.5.exe' -OutFile $old -MaximumRetryCount 2
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne 'FB04A60457B66F269230697BD21F465C50A31E0760457F5A1AF0628C01AB1D49') { throw '旧安装器摘要不匹配' }
+          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.6/Lcode-Setup-0.1.6.exe' -OutFile $old -MaximumRetryCount 2
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne 'E1CEA85B3DBA942A12E8919A7B4A9BAC0E1E19AEFF5573F9A959EDFA56E7EB04') { throw '旧安装器摘要不匹配' }
           $process = Start-Process -FilePath $old -ArgumentList '/S',"/D=$dest" -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "旧版安装失败 $($process.ExitCode)" }
           $env:LCODE_TEST_EXE = Join-Path $dest 'Lcode.exe'
@@ -150,15 +150,15 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body: |
-            ## v0.1.6 · 自主工程开发
+            ## v0.1.7 · 插件服务组合与协作
 
-            - 直接描述要修复的问题。Lcode 会在可信工作区查找检查命令，在 Node 多包项目中追踪受影响的下游模块。
-            - 任务卡和 CLI 逐项展示改动、检查结果与未验证原因。文件再次改动后，旧测试结果随即失效。
-            - 继续中断任务时，Lcode 会核对已记录文件的变化，要求先读后改。显式任务可限制执行预算与修复次数。
-            - 旧版插件与 MCP 工具调用新增工作区信任、权限和逐次审批检查。请继续只启用可信来源。
-            - 从本版起，检查更新只获取版本信息。下载和重启安装都由你主动选择，普通退出不会安装更新。旧客户端升级到本版前仍按旧策略运行。
+            - 在创造模式中用自然语言组合多个 SDK 2 插件。插件可声明提供和依赖的服务，独立升级与替换。
+            - 在「设置 → 插件」查看缺失依赖、版本冲突和最近调用。有多个兼容提供方时，可以选择并记住偏好。
+            - 发布助手示例可汇总当前 Git 变更与 Node 测试结果，生成 GitHub 或 GitLab 本地草稿。不会推送或发布。
+            - 项目操作逐项确认。调用链共享取消和权限限制，测试为空时任务卡不会误报通过。
+            - 检查更新只读取版本信息。下载和重启安装由你主动选择，普通退出不会安装。
 
-            [查看任务执行与验收指南](https://github.com/JIAh-h/Lcode/blob/v0.1.6/docs/35-主会话任务执行与验收.md)
+            [查看插件服务组合与试用指南](https://github.com/JIAh-h/Lcode/blob/v0.1.7/docs/36-插件平台与创造模式.md)
 
             ## 安装
 

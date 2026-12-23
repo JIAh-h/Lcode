@@ -298,6 +298,13 @@ it('显式指定根目录可以验收，但子目录、外部路径和未知根�
   }
 })
 
+it('失败用例、全部跳过与用例名中的 no test 必须区分', () => {
+  const report = (code: number, output: string) => checkReport('node --test', code, output, '').empty
+  expect(report(1, '# tests 1\n# pass 0\n# fail 1')).toBe(false)
+  expect(report(0, '# tests 1\n# pass 0\n# skipped 1')).toBe(true)
+  expect(report(0, 'ok 1 - no test data yet\n# tests 1\n# pass 1')).toBe(false)
+})
+
 it('插件与 shell 共用空报告、套件归属、陈旧结果和失败后修改判据', () => {
   const root = resolve('.')
   const store = log()

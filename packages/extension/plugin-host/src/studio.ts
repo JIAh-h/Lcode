@@ -3,21 +3,25 @@ import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { normalizePath } from '@lcode/util'
+import type { ToolExecution } from '@lcode/tools'
+import { ServiceGraph, keyOf, validatePayload } from './service-graph.ts'
 import type { PluginManifest } from '@lcode/plugin-manifest'
-import { studioCatalog, type StudioContext, type StudioRef, type StudioSlot, type StudioValues, type StudioSnapshot, type UsageRow, type StudioEffect } from '@lcode/plugin-sdk'
-import { renderStudio, runStudioAction, validateSetting, values } from './studio-vm.ts'
+import { studioCatalog, type StudioContext, type StudioRef, type StudioSlot, type StudioValues, type StudioSnapshot, type UsageRow, type StudioEffect, type ServiceRequest } from '@lcode/plugin-sdk'
+import { checkStudioProvider, renderStudio, runStudioAction, validateSetting, values } from './studio-vm.ts'
 import type { PluginLifecycleTarget } from './lifecycle.ts'
 
 export { studioCatalog }
 export type { StudioRef, StudioSnapshot, StudioSlot, UsageRow, StudioEffect }
-type Data = { config: StudioValues; storage: StudioValues; media: StudioValues }
-type Guest = { manifest: PluginManifest; source: string; data: Data; cancel: AbortController }
-export type StudioIO = (effect: Exclude<StudioEffect, { op: 'save' }>, signal: AbortSignal) => Promise<unknown>
+type Data = { bindings?: Record<string, string>; config: StudioValues; storage: StudioValues; media: StudioValues }
+type Guest = { manifest: PluginManifest; source: string; data: Data; last?: string[]; cancel: AbortController }
+export type StudioIO = (effect: Exclude<StudioEffect, { op: 'save' }>, signal: AbortSignal, path: string[], execution?: ToolExecution) => Promise<unknown>
 const blank = (): Data => ({ config: {}, storage: {}, media: {} })
 
 export function permissionsOf(m: PluginManifest): string[] {
   const p = m.permissions
-  return [...(m.contributes.studio?.grants ?? []), ...(p.spawn?.allow ?? []).map(x => 'check · ' + x),
+  return [...(m.contributes.studio?.grants ?? []),
+    ...(m.contributes.studio?.provides ?? []).map(c => '提供 ' + keyOf(c) + '@' + c.version),
+    ...(m.contributes.studio?.requires ?? []).map(c => '依赖 ' + keyOf(c) + '@' + c.version + (c.optional ? '（可选）' : '')), ...(p.spawn?.allow ?? []).map(x => 'check · ' + x),
     ...(p.fs?.read ?? []).map(x => 'read · ' + x), ...(p.network?.domains ?? []).map(x => 'fetch · ' + x)]
 }
 
@@ -45,6 +49,9 @@ function checkEffect(m: PluginManifest, effect: StudioEffect) {
   const p = m.permissions
   const grants = m.contributes.studio!.grants
   switch (effect.op) {
+    case 'git':
+      if (effect.value === 'status' && grants.includes('git')) return
+      break
     case 'check':
       if (p.spawn?.allow?.includes(effect.value) && !effect.value.includes('..')) return
       break
@@ -92,15 +99,21 @@ export class StudioHost {
     const { manifest, entryPath } = target
     if (!manifest.contributes.studio || (await stat(entryPath)).size > studioCatalog('').limits.entryBytes) throw Error('SDK 或入口大小不支持')
     const source = await readFile(entryPath, 'utf8')
+    if (manifest.contributes.studio.provides?.length) await checkStudioProvider(source)
     let data = blank()
     if (preview) return { manifest, source, data, cancel: new AbortController() }
     try {
       const saved = JSON.parse(await readFile(this.file(manifest), 'utf8'))
-      data = { config: values(saved.config), storage: values(saved.storage), media: values(saved.media) }
+      const bindings: Record<string, string> = {}
+      for (const c of manifest.contributes.studio.requires ?? []) {
+        const id = saved.bindings?.[keyOf(c)]
+        if (typeof id === 'string') bindings[keyOf(c)] = id
+      }
+      data = { bindings, config: values(saved.config), storage: values(saved.storage), media: values(saved.media) }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
       const prior = this.active.get(manifest.id)
-      if (prior) data = { config: { ...prior.data.config }, storage: {}, media: manifest.contributes.studio.grants.includes('media') ? { ...prior.data.media } : {} }
+      if (prior) data = { bindings: { ...prior.data.bindings }, config: { ...prior.data.config }, storage: {}, media: manifest.contributes.studio.grants.includes('media') ? { ...prior.data.media } : {} }
     }
     const g = { manifest, source, data, cancel: new AbortController() }
     await snapshot(g, [])
@@ -122,9 +135,31 @@ export class StudioHost {
   async forget(ref: StudioRef) { await rm(this.file(ref), { force: true }) }
   close() { for (const g of this.active.values()) this.stop(g.manifest) }
   list() { return [...this.active.values()].map(({ manifest: m }) => ({ id: m.id, version: m.version, grants: m.contributes.studio!.grants, permissions: permissionsOf(m) })) }
+  private graph() { return new ServiceGraph([...this.active.values()]) }
   actions() {
-    return [...this.active.values()].flatMap(({ manifest: m }) =>
-      (m.contributes.studio!.actions ?? []).map(a => ({ id: m.id, version: m.version, ...a })))
+    const graph = this.graph()
+    return [...this.active.values()].flatMap(g => {
+      const issue = graph.diagnose(g)
+      const m = g.manifest
+      return (m.contributes.studio!.actions ?? []).map(a =>
+        ({ id: m.id, version: m.version, ...a, ...(issue ? { unavailable: issue } : {}) }))
+    })
+  }
+  services(ref: StudioRef) {
+    const g = this.get(ref)
+    return { ...this.graph().inspect(g), ...(g.last ? { last: [...g.last] } : {}) }
+  }
+  async bind(ref: StudioRef, key: string, provider: string) {
+    const g = this.get(ref)
+    const dep = this.services(ref).requires.find(x => x.key === key)
+    if (!dep || dep.fixed || (provider && !dep.candidates.includes(provider))) throw Error('提供方不兼容或已被指定')
+    if (this.pending.has(g)) throw Error('已有操作正在运行')
+    this.pending.add(g)
+    try {
+      const bindings = { ...g.data.bindings, [key]: provider }
+      await this.persist(g, { ...g.data, bindings })
+      delete g.last
+    } finally { this.pending.delete(g) }
   }
   private get(ref: StudioRef) {
     const g = this.active.get(ref.id)
@@ -132,7 +167,10 @@ export class StudioHost {
     return g
   }
   async view(ref: StudioRef, usage: UsageRow[] = []) {
-    return snapshot(this.get(ref), usage)
+    const result = await snapshot(this.get(ref), usage)
+    const services = this.services(ref)
+    if (services.provides.length || services.requires.length) result.services = services
+    return result
   }
 
   async change(ref: StudioRef, slot: StudioSlot, key: string, value: unknown, pick: () => Promise<string | undefined>) {
@@ -164,41 +202,96 @@ export class StudioHost {
     return this.run(g, context(g, slot, usage), name, io, g.cancel.signal)
   }
 
-  async invoke(ref: StudioRef, mode: 'query' | 'check', name: string, input: string, usage: UsageRow[], io: StudioIO, signal: AbortSignal) {
+  async invoke(ref: StudioRef, mode: 'query' | 'check', name: string, input: string, usage: UsageRow[], io: StudioIO, signal: AbortSignal, execution?: ToolExecution) {
     const g = this.get(ref)
     if (!g.manifest.contributes.studio!.actions?.some(a => a.name === name && a.mode === mode)) throw Error('未声明此对话动作')
     if (input.length > 4096) throw Error('插件输入过长')
     const ctx = { ...context(g, 'agent', usage), input }
-    return this.run(g, ctx, name, io, AbortSignal.any([g.cancel.signal, signal]), mode)
+    return this.run(g, ctx, name, io, AbortSignal.any([g.cancel.signal, signal]), mode, execution)
   }
 
-  private async run(g: Guest, ctx: StudioContext, name: string, io: StudioIO, signal: AbortSignal, mode?: 'query' | 'check') {
+  private async run(g: Guest, ctx: StudioContext, name: string, io: StudioIO, signal: AbortSignal, mode?: 'query' | 'check', execution?: ToolExecution) {
     signal.throwIfAborted()
     if (this.pending.has(g)) throw Error('已有操作正在运行')
     this.pending.add(g)
     try {
-      if (ctx.slot !== 'agent') {
+      if (ctx.slot !== 'agent' && ctx.slot !== 'service') {
         const view = (await snapshot(g, ctx.usage)).views[ctx.slot]
         if (!view?.nodes.some(n => n.type === 'button' && n.action === name)) throw Error('未注册的按钮')
         signal.throwIfAborted()
       }
-      const output = await runStudioAction(g.source, ctx, name, async effect => {
-        signal.throwIfAborted()
-        if (mode === 'query' || (mode === 'check' && !['read', 'check', 'save'].includes(effect.op))) throw Error('对话动作禁止此操作')
-        checkEffect(g.manifest, effect)
+      const graph = this.graph()
+      const trace: string[] = []
+      const limits = studioCatalog('').limits
+      let effects = 0
+      const dispatch = async (path: Guest[], level: typeof mode, abort: AbortSignal, scope: ToolExecution | undefined,
+        effect: StudioEffect | ServiceRequest): Promise<unknown> => {
+        abort.throwIfAborted()
+        if (++effects > limits.chainEffects) throw Error('服务链操作总数超限')
+        if (effect.op === 'service') {
+          const binding = graph.resolve(path, keyOf(effect))
+          if (!binding) return null
+          const { provider, spec } = binding
+          const id = provider.manifest.id + '@' + provider.manifest.version + ' · ' + keyOf(spec)
+          if (level === 'query' && spec.mode !== 'query') throw Error('查询不能调用检查服务')
+          validatePayload(spec.input, effect.input, '输入')
+          const execute = async (child?: ToolExecution) => {
+            const deadline = AbortSignal.timeout(limits.serviceTimeoutMs)
+            const combined = AbortSignal.any([abort, provider.cancel.signal, deadline, ...(child ? [child.signal] : [])])
+            combined.throwIfAborted()
+            const next = [...path, provider]
+            // 新堆只拿声明过的值。既不继承调用方私有数据，也不暴露提供方的用量或配置。
+            const serviceContext: StudioContext = { slot: 'service', today: ctx.today, usage: [], config: {}, storage: {} }
+            const result = await interruptible(combined, runStudioAction(provider.source, serviceContext, effect,
+              op => dispatch(next, spec.mode, combined, child, op)))
+            combined.throwIfAborted()
+            return validatePayload(spec.output, result, '输出')
+          }
+          try {
+            const result = scope ? await scope.child(id, spec.mode === 'query' ? 'read' : 'check', execute) : await execute()
+            trace.push(id + ' · 完成')
+            return result
+          } catch (err) {
+            trace.push(id + ' · 未完成')
+            throw err
+          }
+        }
+        if (level === 'query' || (level === 'check' && !['git', 'read', 'check', 'save'].includes(effect.op)) ||
+            (path.length > 1 && !['git', 'check', 'read'].includes(effect.op))) throw Error('对话动作禁止此操作')
+        for (const owner of path) checkEffect(owner.manifest, effect)
         if (effect.op === 'save') {
           const data = { ...g.data, storage: values(effect.value) }
           await snapshot({ ...g, data }, ctx.usage)
-          signal.throwIfAborted()
+          abort.throwIfAborted()
           await this.persist(g, data)
           return true
         }
-        const result = await io(effect, signal)
-        signal.throwIfAborted()
+        const result = await io(effect, abort, path.map(p => p.manifest.id + '@' + p.manifest.version), scope)
+        abort.throwIfAborted()
         return result
-      })
-      signal.throwIfAborted()
-      return output
+      }
+      const problem = graph.diagnose(g)
+      if (problem) throw Error(problem)
+      try {
+        const output = await interruptible(signal, runStudioAction(g.source, ctx, name,
+          effect => dispatch([g], mode, signal, execution, effect)))
+        signal.throwIfAborted()
+        if (typeof output !== 'string') throw Error('动作结果须为文本')
+        return output
+      } finally {
+        if (g.manifest.contributes.studio!.requires?.length) g.last = [...trace]
+      }
     } finally { this.pending.delete(g) }
   }
+}
+
+/** 等待中的授权或外部操作可能不响应信号。终止等待，迟到的结果不能继续调度。 */
+function interruptible<T>(signal: AbortSignal, task: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(Object.assign(new Error(signal.reason?.name === 'TimeoutError' ? '服务超时' : '插件操作已取消'),
+      { code: signal.reason?.name === 'TimeoutError' ? 'ET-TIMEOUT' : 'ET-ABORTED' }))
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    task.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
 }

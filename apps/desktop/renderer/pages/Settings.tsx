@@ -2994,7 +2994,7 @@ interface PluginEntry {
   readonly source: 'builtin' | 'local' | 'market'
   readonly installedAt: number
   readonly permissions: Record<string, unknown>
-  readonly contributes: { readonly studio?: { slots: string[]; grants: string[] }; readonly tools?: readonly string[]; readonly services?: readonly string[]; readonly promptSections?: readonly string[] }
+  readonly contributes: { readonly studio?: { slots: string[]; grants: string[]; provides?: unknown[]; requires?: unknown[] }; readonly tools?: readonly string[]; readonly services?: readonly string[]; readonly promptSections?: readonly string[] }
 }
 
 type BuiltinPluginModeId = string
@@ -3322,7 +3322,7 @@ function PluginSection() {
                */
               const clientEntry = clientPlugins.find((item) => item.id === plugin.id)
               const studio = plugin.contributes.studio
-              const hasPanel = studio ? (!plugin.active || studio.slots.includes('settings.section')) : clientEntry?.slots.includes('settings.section')
+              const hasPanel = studio ? (!plugin.active || studio.slots.includes('settings.section') || !!studio.provides?.length || !!studio.requires?.length) : clientEntry?.slots.includes('settings.section')
               const open = managing === key
               const switching = studio && !plugin.active && plugins.some(item => item.id === plugin.id && item.active)
               const panelLabel = open ? t('收起设置面板') : studio && !plugin.active ? t('预览插件') : t('打开设置面板')

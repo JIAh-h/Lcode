@@ -1,3 +1,4 @@
+import { parseGitStatusZ } from './git-status.ts'
 import { statSync } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
@@ -95,19 +96,19 @@ export function registerStudioTools(rt: StudioRuntime, host: StudioHost, home: s
       const usage = host.list().find(p => p.id === id && p.version === version)?.grants.includes('usage')
       await ask('运行插件并将结果交给模型' + (usage ? '，包含本机今日各模型用量汇总' : '') + (input ? '\n输入：' + input : ''), signal)
       const checks: { command: string; exitCode: number; root: string; report: ReturnType<typeof checkReport> }[] = []
-      const text = await host.invoke({ id, version }, mode, name, input, usage ? dailyUsage(home) : [], async (effect, abort) => {
+      const text = await host.invoke({ id, version }, mode, name, input, usage ? dailyUsage(home) : [], async (effect, abort, path, execution) => {
         assertAllowed()
-        if (effect.op !== 'check' && effect.op !== 'read') throw Error('不支持的项目操作')
+        if (effect.op !== 'check' && effect.op !== 'read' && effect.op !== 'git') throw Error('不支持的项目操作')
         const run = (signal: AbortSignal) => studioEffect(rt, sessionId, effect, signal, {
-          approve: async (op, target) => { await ask(op + ' · ' + target, signal); return true },
+          approve: async (op, target) => { await ask(path.join(' → ') + '\n' + op + ' · ' + target, signal); return true },
           notify: () => { throw Error('不支持通知') },
         }, check => checks.push(check))
-        const result = request.execution
-          ? await request.execution.child(id + '/' + effect.op, effect.op, child => run(AbortSignal.any([child.signal, abort])))
+        const result = execution
+          ? await execution.child(path.at(-1) + '/' + effect.op, effect.op === 'check' ? 'check' : 'read', child => run(AbortSignal.any([child.signal, abort])))
           : await run(abort)
         assertAllowed()
         return result
-      }, signal)
+      }, signal, request.execution)
       return { text, checks }
     },
   })
@@ -159,11 +160,11 @@ export async function studioEffect(rt: StudioRuntime, sessionId: string, effect:
   const root = sessionId && rt.sessions.workspaceOf(sessionId)
   if (!root || !ctx.get('workspaceTrust').isTrusted(root)) throw Error('请先选择已信任的项目会话')
   const preset = ctx.get('permissionPresets').get()
-  if (op === 'check') {
+  if (op === 'check' || op === 'git') {
     if (preset === '只读') throw Error('只读模式禁止执行项目命令')
     if (ctx.get('planMode').isActive(sessionId)) throw Error('计划模式禁止执行项目命令')
   }
-  await ask(root + '\n' + value + (op === 'check' ? '\n权限 · ' + preset + '。项目脚本可以继续执行其他命令。' : ''))
+  await ask(root + '\n' + (op === 'git' ? '读取当前项目的 Git 变更文件名与状态' : value) + (op === 'check' ? '\n权限 · ' + preset + '。项目脚本可以继续执行其他命令。' : ''))
   if (rt.sessions.workspaceOf(sessionId) !== root || !ctx.get('workspaceTrust').isTrusted(root)) throw Error('工作区授权已变化')
   if (op === 'read') {
     const base = await realpath(root)
@@ -181,13 +182,28 @@ export async function studioEffect(rt: StudioRuntime, sessionId: string, effect:
     } finally { await file.close() }
   }
   if (ctx.get('permissionPresets').get() !== preset || ctx.get('planMode').isActive(sessionId)) throw Error('项目权限已变化')
-  const result = await ctx.get('shell').run(shellArgvFor(value), {
+  const argv = op === 'git'
+    ? ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '-z', '--ignore-submodules=all', '--', '.']
+    : shellArgvFor(value)
+  const result = await ctx.get('shell').run(argv, {
     cwd: root, timeoutMs: 90000, signal,
     sandboxPolicy: { mode: preset === '完全访问' ? 'danger-full-access' : 'workspace-write', workspaceRoot: root },
   })
   if (result.kind !== 'foreground' || result.aborted || result.timedOut || result.signal) throw Error('检查未正常结束')
   if (typeof result.exitCode !== 'number') throw Error('检查缺少退出码')
+  if (op === 'git') {
+    if (result.exitCode !== 0) throw Error('Git 状态读取失败，请检查 Git 和工作区')
+    const files = parseGitStatusZ(result.stdout)
+    const summary = files.slice(0, 80).map(f => f.kind + ' ' + JSON.stringify(f.path)).join('\n')
+    return { count: files.length, summary: summary.slice(0, 8192) + (files.length > 80 || summary.length > 8192 ? '\n…已截断' : '') }
+  }
   const report = checkReport(value, result.exitCode, result.stdout, result.stderr)
   record?.({ root, command: value, exitCode: result.exitCode, report })
-  return { exitCode: result.exitCode, empty: report.empty, stdout: result.stdout.slice(-12000), stderr: result.stderr.slice(-12000) }
+  return studioCheckResult(result.exitCode, report.empty, result.stdout, result.stderr)
+}
+
+/** 真实操作和隔离验证使用同一返回契约，完整报告的判定优先于输出片段。 */
+export function studioCheckResult(exitCode: number, empty: boolean, stdout: string, stderr: string) {
+  const status = exitCode !== 0 ? 'failed' : empty ? 'empty' : 'passed'
+  return { status, exitCode, empty, stdout: stdout.slice(-12000), stderr: stderr.slice(-12000) }
 }

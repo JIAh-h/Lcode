@@ -20,6 +20,8 @@ import type { ToolDefinition } from '@lcode/tools'
  * 只有这样模型才能自己修到通过。
  */
 export interface VerifyChecks {
+  readonly simulatedOutputs?: { action: string; text: string }[]
+  readonly simulatedServices?: string[]
   readonly views?: string[]
   readonly simulatedActions?: string[]
   readonly simulatedInputs?: string[]
@@ -56,7 +58,7 @@ export interface PluginVerifyDeps {
    * 装机、启用、读工具表与提示词，最后销毁。工具层自己做不到这件事
    * （会形成 tool-plugin → lcode-desktop → tool-plugin 的环）。
    */
-  readonly run: (input: { readonly path: string; readonly sessionId?: string }) => Promise<VerifyChecks>
+  readonly run: (input: { readonly path: string; readonly providers?: string[]; readonly checkScenario?: 'passed' | 'empty' | 'failed'; readonly sessionId?: string }) => Promise<VerifyChecks>
 }
 
 export function createPluginVerifyTool(deps: PluginVerifyDeps): ToolDefinition {
@@ -69,22 +71,30 @@ export function createPluginVerifyTool(deps: PluginVerifyDeps): ToolDefinition {
     inputSchema: {
       type: 'object',
       properties: {
+        checkScenario: { type: 'string', enum: ['passed', 'empty', 'failed'], description: '模拟项目命令结果，默认 passed。请核对模拟输出。' },
+        providers: { type: 'array', items: { type: 'string' }, maxItems: 12, description: '与入口一起验证的 SDK 2 服务提供方目录' },
         path: { type: 'string', description: '插件目录路径（相对会话工作区或绝对路径）' },
       },
       required: ['path'],
     },
     describeAction: (parsed) => {
-      const p = parsed as { path?: string }
-      return { summary: `验证插件：${p.path ?? ''}`, paths: p.path ? [{ path: p.path, mode: 'read' }] : [] }
+      const p = parsed as { path?: string; providers?: unknown }
+      const paths = [p.path, ...(Array.isArray(p.providers) ? p.providers : [])].filter(x => typeof x === 'string')
+      return { summary: `验证插件：${p.path ?? ''}`, paths: paths.map(path => ({ path, mode: 'read' })) }
     },
     execute: async (call, opts) => {
-      const p = call.parsed as { path?: unknown }
+      const p = call.parsed as { path?: unknown; providers?: unknown; checkScenario?: unknown }
+      const checkScenario = p.checkScenario ?? 'passed'
+      if (checkScenario !== 'passed' && checkScenario !== 'failed' && checkScenario !== 'empty') throw Error('未知检查场景')
+      const providers = p.providers
+      if (providers !== undefined && (!Array.isArray(providers) || providers.length > 12 ||
+          providers.some(x => typeof x !== 'string' || !x.trim()))) throw Error('提供方目录须为至多 12 个非空路径')
       const path = typeof p.path === 'string' ? p.path.trim() : ''
       if (path === '') {
         throw Error('path 不能为空')
       }
       const sid = (opts.scope as { sessionId?: string } | undefined)?.sessionId
-      const checks = await deps.run({ path, ...(sid ? { sessionId: sid } : {}) })
+      const checks = await deps.run({ path, checkScenario, ...(providers ? { providers } : {}), ...(sid ? { sessionId: sid } : {}) })
       const missingTools = checks.declaredTools.filter((name) => !checks.registeredTools.includes(name))
       const missingSections = checks.declaredPromptSections.filter((name) => !checks.registeredPromptSections.includes(name))
       const problems = [
@@ -99,7 +109,8 @@ export function createPluginVerifyTool(deps: PluginVerifyDeps): ToolDefinition {
          */
         passed: problems.length === 0 && checks.environmentError === undefined,
         inconclusive: checks.environmentError !== undefined,
-        renderedSlots: checks.views ?? [], simulatedActions: checks.simulatedActions ?? [], simulatedInputs: checks.simulatedInputs ?? [],
+        checkScenario, simulatedOutputs: checks.simulatedOutputs ?? [],
+        simulatedServices: checks.simulatedServices ?? [], renderedSlots: checks.views ?? [], simulatedActions: checks.simulatedActions ?? [], simulatedInputs: checks.simulatedInputs ?? [],
         unchecked: checks.unchecked ?? ['实际工具执行、交互、重启和停用'],
         plugin: { id: checks.id, version: checks.version },
         // 转成普通数组：工具返回值必须是 JsonValue，readonly 数组不满足

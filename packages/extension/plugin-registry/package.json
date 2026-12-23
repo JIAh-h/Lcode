@@ -1,6 +1,6 @@
 {
   "name": "@lcode/plugin-registry",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "插件注册表",
   "type": "module",
   "private": true,

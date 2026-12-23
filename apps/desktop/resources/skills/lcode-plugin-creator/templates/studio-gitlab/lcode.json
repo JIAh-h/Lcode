@@ -1,0 +1,34 @@
+{
+  "$schema": "https://lcode.dev/schema/plugin-1.json",
+  "id": "demo.gitlab",
+  "name": "GitLab 发布草稿",
+  "version": "1.0.0",
+  "engines": {
+    "lcode": ">=0.1.7 <0.2.0"
+  },
+  "entry": "./index.js",
+  "permissions": {},
+  "contributes": {
+    "studio": {
+      "sdk": 2,
+      "slots": [],
+      "grants": [],
+      "provides": [
+        {
+          "service": "hosting.release",
+          "version": 1,
+          "method": "draft",
+          "mode": "query",
+          "input": {
+            "title": "string",
+            "summary": "string",
+            "status": "string"
+          },
+          "output": {
+            "draft": "string"
+          }
+        }
+      ]
+    }
+  }
+}

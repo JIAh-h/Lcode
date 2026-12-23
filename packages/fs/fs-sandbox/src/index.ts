@@ -122,6 +122,15 @@ export function createSandboxedFs(options: SandboxedFsOptions): SandboxedFs {
     current.closed = true
     rejectPending(current, new Error('受控文件执行器已关闭'))
     await current.proc.killTree().catch(() => undefined)
+    // taskkill 返回时 worker 可能仍持有工作区目录句柄。等进程和管道关闭后再移交目录。
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([current.proc.exited, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('等待受控文件执行器退出超时')), 5000)
+      })])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   const ensureWorker = async (): Promise<WorkerSession | undefined> => {

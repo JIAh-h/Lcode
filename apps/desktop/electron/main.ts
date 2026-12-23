@@ -2093,6 +2093,11 @@ ipcMain.handle('lcode:studio', async (e, input: unknown) => {
   if (req.op === 'preview') return host.preview(await rt.plugins.source(ref))
   if (typeof req.slot !== 'string' || !['theme', 'sidebar.bottom', 'conversation.top', 'settings.section'].includes(req.slot)) throw Error('未知插件位置')
   const slot = req.slot as StudioSlot
+  if (req.op === 'bind' && typeof req.key === 'string' && typeof req.provider === 'string') {
+    await host.bind(ref, req.key, req.provider)
+    invalidateStudio()
+    return
+  }
   if (req.op === 'change' && typeof req.key === 'string') {
     await host.change(ref, slot, req.key, req.value, async () => {
       const file = await dialog.showOpenDialog({ title: ref.id + ' · 选择背景素材', properties: ['openFile'],
@@ -2105,12 +2110,12 @@ ipcMain.handle('lcode:studio', async (e, input: unknown) => {
   if (req.op !== 'act' || typeof req.action !== 'string') throw Error('未知插件操作')
   const sessionId = typeof req.sessionId === 'string' ? req.sessionId : ''
   const granted = list.find(item => item.id === ref.id)?.grants
-  const output = await host.act(ref, slot, req.action, granted?.includes('usage') ? usage() : [], (effect, signal) =>
+  const output = await host.act(ref, slot, req.action, granted?.includes('usage') ? usage() : [], (effect, signal, path) =>
     studioEffect(rt, sessionId, effect, signal, {
       async approve(op, target) {
         const result = await dialog.showMessageBox({
           type: 'question', buttons: ['取消', '仅允许这一次'], defaultId: 0, cancelId: 0,
-          title: '插件请求授权', message: ref.id + ' · ' + op, detail: target,
+          title: '插件请求授权', message: path.join(' → ') + ' · ' + op, detail: target,
         })
         return result.response === 1
       },

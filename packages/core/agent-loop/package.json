@@ -1,6 +1,6 @@
 {
   "name": "@lcode/agent-loop",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Lcode 骨架层：全仓库唯一的具体循环——构建请求 → 调模型 → 跑工具 → 重复（文档 20 §5.6）",
   "type": "module",
   "private": true,

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://lcode.dev/schema/plugin-1.json",
+  "id": "demo.git",
+  "name": "Git 变更清单",
+  "version": "1.0.0",
+  "engines": {
+    "lcode": ">=0.1.7 <0.2.0"
+  },
+  "entry": "./index.js",
+  "permissions": {},
+  "contributes": {
+    "studio": {
+      "sdk": 2,
+      "slots": [],
+      "grants": [
+        "git"
+      ],
+      "provides": [
+        {
+          "service": "git.changes",
+          "version": 1,
+          "method": "list",
+          "mode": "check",
+          "input": {},
+          "output": {
+            "summary": "string",
+            "count": "number"
+          }
+        }
+      ]
+    }
+  }
+}

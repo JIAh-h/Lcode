@@ -1,6 +1,6 @@
 {
   "name": "@lcode/lcode-desktop",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "桌面集束（仅装配声明，无逻辑代码）",
   "type": "module",
   "private": true,

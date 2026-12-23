@@ -45,8 +45,8 @@ async function draft(version: string, entry?: string, studio?: object, permissio
 }
 
 describe('创造模式 SDK 2', () => {
-  async function conversation() {
-    const { session_id } = await rt.sessions.create({ cwd: home })
+  async function conversation(cwd = home) {
+    const { session_id } = await rt.sessions.create({ cwd })
     await rt.ctx.get('permissionPresets').set('完全访问')
     let id = 0
     return (name: string, args: object = {}) => rt.ctx.get('tools').execute({
@@ -81,6 +81,55 @@ describe('创造模式 SDK 2', () => {
     expect(shell).not.toHaveBeenCalled()
     await expect(draft('1.1.0', source, { sdk: 2, actions: [...actions, ...actions] })).rejects.toThrow()
   })
+
+  it('独立安装的插件在真实 Git 工作区生成本地草稿，替换托管服务不改消费方', async () => {
+    const cwd = normalizePath(join(home, 'fixture'))
+    await mkdir(cwd)
+    const invoke = await conversation(cwd)
+    rt.ctx.get('workspaceTrust').setTrusted(cwd, true)
+    const init = await rt.ctx.get('shell').run(['git', 'init', '-q'], {
+      cwd, sandboxPolicy: { mode: 'danger-full-access', workspaceRoot: cwd },
+    })
+    expect(init).toMatchObject({ kind: 'foreground', exitCode: 0 })
+    await writeFile(join(cwd, 'addition.test.cjs'), "require('node:test')('real',()=>{})")
+    const install = async (name: string) => {
+      const ref = await rt.plugins.installLocal(join(templates, 'studio-' + name))
+      await rt.plugins.activate(ref)
+      return { id: ref.id, version: ref.version }
+    }
+    const release = await install('release')
+    const host = rt.plugins.studio
+    const run = () => invoke('plugin_call', { ...release, name: 'draft', input: '新功能' })
+    expect((await run()).meta).toMatchObject({ diagnostic: expect.stringContaining('缺少提供方') })
+    await install('git')
+    const project = await install('project')
+    await install('github')
+    const result = await run()
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, value: { text: expect.stringContaining('GitHub · 本地草稿') },
+      meta: { pluginChecks: [{ command: 'node --test', root: cwd, exitCode: 0, report: { empty: false } }],
+        execution: expect.arrayContaining([expect.objectContaining({ name: 'demo.project@1.0.0/check', parentCallId: result.callId + ':3' })]) } })
+    expect(JSON.stringify(result.value)).toContain('addition.test.cjs')
+    expect(JSON.stringify(result.value)).toContain('测试通过')
+    expect(JSON.stringify(result.meta)).not.toContain('新功能')
+    expect(host.services(release).last).toHaveLength(3)
+    await install('gitlab')
+    expect((await run()).meta).toMatchObject({ diagnostic: expect.stringContaining('多个提供方') })
+    const key = 'hosting.release/draft'
+    await expect(host.bind(release, key, project.id)).rejects.toThrow('不兼容')
+    await host.bind(release, key, 'demo.gitlab')
+    await rt.plugins.deactivate(release)
+    await rt.plugins.activate(release)
+    expect(host.services(release).requires.find(d => d.key === key)?.selected).toBe('demo.gitlab')
+    await rm(join(cwd, 'addition.test.cjs'))
+    const empty = await run()
+    expect(empty).toMatchObject({ ok: true, value: { text: expect.stringContaining('GitLab · 本地草稿') },
+      meta: { pluginChecks: [{ report: { empty: true } }] } })
+    expect(JSON.stringify(empty.value)).toContain('未发现有效测试')
+    await rt.plugins.deactivate(project)
+    expect((await run()).ok).toBe(false)
+    expect((await invoke('plugin_search')).value).toMatchObject([{ unavailable: expect.stringContaining('project.checks') }])
+    expect((await invoke('plugin_inspect', { example: 'release' })).value).toMatchObject({ template: { 'index.js': expect.stringContaining('hosting.release') } })
+  }, 30000)
 
   it('项目动作拒绝时不运行，宿主单独记录命令与退出码，换权限后不能复用授权', async () => {
     const invoke = await conversation()
@@ -120,7 +169,7 @@ describe('创造模式 SDK 2', () => {
   it('真实工具按会话工作区发现、试用和安装，拒绝后不启动', async () => {
     const { session_id } = await rt.sessions.create({ cwd: normalizePath(templates) })
     await rt.ctx.get('permissionPresets').set('完全访问')
-    const invoke = async (name: string, args: Record<string, string>) => {
+    const invoke = async (name: string, args: Record<string, unknown>) => {
       const result = await rt.ctx.get('tools').execute({ name, arguments: JSON.stringify(args), callId: name }, {
         signal: new AbortController().signal, scope: { sessionId: session_id, agentId: session_id },
       })
@@ -134,8 +183,21 @@ describe('创造模式 SDK 2', () => {
       contract: { media: expect.stringContaining('background'), usage: expect.stringContaining('cached'), check: expect.stringContaining('exitCode') },
     })
     expect(catalog).not.toHaveProperty('template')
+    expect(catalog).toMatchObject({ contract: { binding: expect.stringContaining('选择框'), check: expect.stringContaining('status') } })
     expect(await invoke('plugin_inspect', { example: 'checks' })).toMatchObject({ template: { 'index.js': expect.stringContaining('function* action') } })
     expect(await invoke('plugin_verify', { path: 'studio-checks' })).toMatchObject({ passed: true, simulatedActions: ['conversation.top/run', 'agent/run'] })
+    expect(await invoke('plugin_verify', { path: 'studio-release' })).toMatchObject({ passed: false, problems: [expect.stringContaining('缺少提供方')] })
+    expect(await invoke('plugin_verify', { path: 'studio-release', providers: ['studio-project', 'studio-git', 'studio-github'] }))
+      .toMatchObject({ passed: true, simulatedServices: [expect.stringContaining('git.changes'), expect.stringContaining('project.checks'),
+        expect.stringContaining('hosting.release')] })
+    for (const [checkScenario, summary] of [['passed', '测试通过'], ['empty', '未发现有效测试'], ['failed', '测试失败']] as const) {
+      const simulation = await invoke('plugin_verify', { path: 'studio-release', checkScenario,
+        providers: ['studio-git', 'studio-project', 'studio-gitlab'] })
+      expect(simulation).toMatchObject({ passed: true, checkScenario, simulatedOutputs: [
+        { action: 'conversation.top/draft', text: expect.stringContaining(summary) },
+        { action: 'agent/draft', text: expect.stringContaining(summary) },
+      ] })
+    }
     approve.mockResolvedValueOnce(false)
     expect(await invoke('plugin_install', { path: 'studio-checks' })).toMatchObject({ enabled: false })
     expect(rt.plugins.studio.list()).toHaveLength(0)

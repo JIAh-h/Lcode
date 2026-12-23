@@ -1110,24 +1110,30 @@ function mountExtensionsBundle(
   const unregisterInspect = ctx.get('tools').register({
     name: 'plugin_inspect',
     description: '查询实际产品和 SDK。manifest 给出精确的清单格式，contract 说明控件字段、返回值和权限，创作或升级插件前先查询。',
-    inputSchema: { type: 'object', properties: { example: { type: 'string', enum: ['wallpaper', 'usage', 'checks'] } } },
+    inputSchema: { type: 'object', properties: { example: { type: 'string', enum: ['wallpaper', 'usage', 'checks', 'git', 'project', 'github', 'gitlab', 'release'] } } },
     async execute(call) {
       const example = (call.parsed as { example?: string }).example
       let template
-      if (example && ['wallpaper', 'usage', 'checks'].includes(example) && options.builtinSkillsDir) {
+      if (example && ['wallpaper', 'usage', 'checks', 'git', 'project', 'github', 'gitlab', 'release'].includes(example) && options.builtinSkillsDir) {
         const dir = normalizePath(join(options.builtinSkillsDir, 'lcode-plugin-creator', 'templates', 'studio-' + example))
         template = Object.fromEntries(await Promise.all(['lcode.json', 'package.json', 'index.js'].map(async file =>
           [file, await readPluginExample(join(dir, file), 'utf8')])))
       }
+      const studio = lifecycleService.studio!
+      const active = studio.list()
       return JSON.parse(JSON.stringify({ ...studioCatalog(product.version), template,
         installed: registry.list().map(({ id, version, state, contributes, permissions }) => ({
           id, version, state, sdk: contributes.studio?.sdk ?? 1,
-          ...(contributes.studio ? { slots: contributes.studio.slots, grants: contributes.studio.grants, actions: contributes.studio.actions, permissions } : {}),
+          ...(contributes.studio ? { slots: contributes.studio.slots, grants: contributes.studio.grants, actions: contributes.studio.actions, permissions,
+            provides: contributes.studio.provides, requires: contributes.studio.requires,
+            services: active.some(p => p.id === id && p.version === version) ? studio.services({ id, version }) : undefined } : {}),
         })) }))
     },
   })
   const unregisterPluginVerify = ctx.get('tools').register(createPluginVerifyTool({
-    run: async ({ path, sessionId }) => await verifyPluginInSandbox({
+    run: async ({ path, providers, sessionId, checkScenario }) => await verifyPluginInSandbox({
+      checkScenario: checkScenario ?? 'passed',
+      providers: providers?.map(item => resolvePluginPath(sessionId, item)) ?? [],
       path: resolvePluginPath(sessionId, path),
       approveLegacy: options.confirmLegacyCheck,
       realHome: services.home,

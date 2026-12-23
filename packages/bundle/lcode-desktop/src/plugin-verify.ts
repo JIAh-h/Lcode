@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { studioCheckResult } from './studio-services.ts'
 import { createAgentRuntime } from './agent-runtime.ts'
 import type { VerifyChecks } from '@lcode/tool-plugin'
 
@@ -22,6 +23,8 @@ import type { VerifyChecks } from '@lcode/tool-plugin'
  */
 export async function verifyPluginInSandbox(input: {
   readonly path: string
+  readonly checkScenario?: 'passed' | 'failed' | 'empty'
+  readonly providers?: readonly string[]
   /** 用户真实 home：只用于取"内置技能目录"等只读资源，不写 */
   readonly realHome: string
   readonly builtinSkillsDir?: string | undefined
@@ -49,6 +52,17 @@ export async function verifyPluginInSandbox(input: {
     if (!studio && !await input.approveLegacy?.(installed.id + '@' + installed.version)) {
       throw Error('未授权执行旧版插件代码。请在可信环境中检查，或使用 SDK 2')
     }
+    const simulatedServices: string[] = []
+    const simulatedOutputs: { action: string; text: string }[] = []
+    const scenario = input.checkScenario ?? 'passed'
+    const fixture = scenario === 'failed' ? studioCheckResult(1, false, '# fail 1', 'fixture')
+      : scenario === 'empty' ? studioCheckResult(0, true, '# tests 1\n# pass 0\n# skipped 1', '')
+      : studioCheckResult(0, false, 'ok 1 - no test data yet\n# tests 1\n# pass 1', '')
+    const record = (action: string, text: string) => {
+      simulatedActions.push(action)
+      simulatedOutputs.push({ action, text: text.slice(0, 1024) })
+    }
+    const dependencies: { id: string; version: string }[] = []
     const views: string[] = []
     const simulatedActions: string[] = []
     const simulatedInputs: string[] = []
@@ -56,12 +70,22 @@ export async function verifyPluginInSandbox(input: {
     let activationError: string | undefined
     let environmentError: string | undefined
     try {
+      for (const path of input.providers ?? []) {
+        const dep = await runtime.plugins.installLocal(path)
+        if (!studio || dep.id === installed.id || dependencies.some(p => p.id === dep.id) ||
+            !runtime.plugins.list().find(p => p.id === dep.id)?.contributes.studio?.provides?.length)
+          throw Error('仅支持不同的 SDK 2 服务提供方')
+        await runtime.plugins.activate(dep)
+        dependencies.push(dep)
+      }
       await runtime.plugins.activate({ id: installed.id, version: installed.version })
       if (studio) {
         const host = runtime.plugins.studio
         // 空用量与未选媒体会隐藏条件分支。另用合成数据触发它们，不访问用户文件。
         const exampleUsage = [{ model: 'test/model', input: 100, cached: 50, output: 25, missing: 0 }]
         const current = await host.view(installed, exampleUsage)
+        const missing = current.services?.requires.find(d => !d.optional && d.error)
+        if (missing) throw Error(missing.key + ' · ' + missing.error)
         const picked = new Set<string>()
         for (const slot of studio.slots) {
           const view = current.views[slot]
@@ -75,25 +99,29 @@ export async function verifyPluginInSandbox(input: {
               simulatedInputs.push(slot + '/' + n.key)
             }
             if (n.type !== 'button' || !n.action || simulatedActions.length >= 8) continue
-            await host.act(installed, slot, n.action, exampleUsage, async request => {
+            const output = await host.act(installed, slot, n.action, exampleUsage, async request => {
               switch (request.op) {
-                case 'check': return { exitCode: 0, stdout: 'fixture', stderr: '' }
+                case 'git': return { count: 1, summary: 'fixture.ts' }
+                case 'check': return fixture
                 case 'model': return { text: 'fixture' }
                 case 'fetch': return { status: 200, text: 'fixture' }
                 case 'read': return 'fixture'
                 case 'notify': return true
               }
             })
-            simulatedActions.push(slot + '/' + n.action)
+            simulatedServices.push(...host.services(installed).last ?? [])
+            record(slot + '/' + n.action, output)
           }
         }
         for (const action of studio.actions ?? []) {
-          await host.invoke(installed, action.mode, action.name, '', exampleUsage,
-            async effect => effect.op === 'check' ? { exitCode: 0, stdout: 'fixture', stderr: '' } : 'fixture',
+          const output = await host.invoke(installed, action.mode, action.name, '', exampleUsage,
+            async effect => effect.op === 'git' ? { count: 1, summary: 'fixture.ts' } : effect.op === 'check' ? fixture : 'fixture',
             new AbortController().signal)
-          simulatedActions.push('agent/' + action.name)
+          simulatedServices.push(...host.services(installed).last ?? [])
+          record('agent/' + action.name, output)
         }
         await runtime.plugins.deactivate(installed)
+        for (const ref of dependencies.reverse()) await runtime.plugins.deactivate(ref)
         if (host.list().length) throw Error('插件停用后仍在运行')
       }
     } catch (error) {
@@ -129,8 +157,8 @@ export async function verifyPluginInSandbox(input: {
     return {
       id: installed.id,
       version: installed.version,
-      views, simulatedActions, simulatedInputs,
-      unchecked: studio ? ['真实渲染器交互、外部服务、重启后状态、未列出的按钮'] : ['界面交互和实际工具行为'],
+      views, simulatedActions, simulatedInputs, simulatedOutputs, simulatedServices: [...new Set(simulatedServices)],
+      unchecked: studio ? ['真实渲染器交互、外部服务、重启后状态、未列出的按钮和服务调用'] : ['界面交互和实际工具行为'],
       declaredTools,
       registeredTools: registeredTools.filter((name) => declaredTools.includes(name)),
       declaredPromptSections,

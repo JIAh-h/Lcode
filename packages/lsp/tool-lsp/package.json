@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tool-lsp",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "LSP 工具消费包",
   "type": "module",
   "private": true,

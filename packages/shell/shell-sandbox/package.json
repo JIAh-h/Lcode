@@ -1,6 +1,6 @@
 {
   "name": "@lcode/shell-sandbox",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "受沙箱约束的 shell 实现",
   "type": "module",
   "private": true,

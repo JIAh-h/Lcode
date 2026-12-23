@@ -1,6 +1,6 @@
 {
   "name": "@lcode/llm-ollama",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Ollama 本地模型适配器",
   "type": "module",
   "private": true,

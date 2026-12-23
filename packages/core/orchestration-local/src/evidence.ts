@@ -11,7 +11,7 @@ export function checkReport(command: string, exitCode: number, stdout: unknown, 
   const npmMissing = command === 'npm test' && !output.trim() && (
     (exitCode === 127 && /\bnpm: (?:command )?not found\b/.test(errors)) ||
     (exitCode === 1 && /^'npm' (?:is not recognized|不是内部|\uFFFD)/.test(errors)))
-  const empty = isTaskCheckCommand(command) && /^(?:# (?:tests|pass) 0|ℹ (?:tests|pass) 0|No test files found\b.*|[ \t]*Tests\s+(?:no tests|[1-9]\d* skipped \(\d+\)))\s*$/m.test(output + '\n' + errors)
+  const empty = exitCode === 0 && isTaskCheckCommand(command) && /^(?:# (?:tests|pass) 0|ℹ (?:tests|pass) 0|No test files found\b.*|[ \t]*Tests\s+(?:no tests|[1-9]\d* skipped \(\d+\)))\s*$/m.test(output + '\n' + errors)
   const files = new Set<string>()
   if (/^(?:pnpm|npm|yarn) test(?: |$)/.test(command)) {
     for (const match of output.matchAll(/^[ \t]*[✓√]\s+(\S+)\s+\([1-9]\d* tests?\)/gm)) {

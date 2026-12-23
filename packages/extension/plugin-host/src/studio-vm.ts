@@ -1,6 +1,6 @@
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync'
 import { newQuickJSWASMModuleFromVariant, type QuickJSContext, type QuickJSWASMModule } from 'quickjs-emscripten-core'
-import { STUDIO_CONTROLS, studioCatalog, type StudioContext, type StudioEffect, type StudioNode, type StudioValues, type StudioView } from '@lcode/plugin-sdk'
+import { STUDIO_CONTROLS, studioCatalog, type StudioContext, type StudioEffect, type ServiceRequest, type StudioNode, type StudioValues, type StudioView } from '@lcode/plugin-sdk'
 
 let engine: Promise<QuickJSWASMModule> | undefined
 const limits = studioCatalog('').limits
@@ -84,20 +84,36 @@ export async function renderStudio(source: string, ctx: StudioContext): Promise<
   })
 }
 
+export async function checkStudioProvider(source: string) {
+  await isolated(source, { slot: 'service', today: '', config: {}, storage: {}, usage: [] }, async vm => {
+    if (decode(vm, 'JSON.stringify(typeof service === "function")') !== true)
+      throw Error('声明服务时需要 function* service(ctx, service, method, input)')
+  })
+}
+
 // 生成器只通过 JSON 请求宿主服务。每个动作拥有全新的堆，等待审批不占用脚本 CPU 时间。
-export async function runStudioAction(source: string, ctx: StudioContext, name: string, effect: (request: StudioEffect) => Promise<unknown>) {
+export async function runStudioAction(source: string, ctx: StudioContext, name: string | ServiceRequest,
+  effect: (request: StudioEffect | ServiceRequest) => Promise<unknown>) {
   return isolated(source, ctx, async vm => {
-    let script = 'const iterator = action(ctx,' + JSON.stringify(name) + '); JSON.stringify(iterator.next())'
+    const entry = typeof name === 'string' ? 'action(ctx,' + JSON.stringify(name) + ')'
+      : 'service(ctx,' + [name.service, name.method, name.input].map(x => JSON.stringify(x)).join(',') + ')'
+    let script = 'const iterator = ' + entry + '; JSON.stringify(iterator.next())'
     for (let step = 0; step <= limits.effects; step++) {
       const next = decode(vm, script)
       if (!isObject(next) || typeof next.done !== 'boolean') throw Error('action 必须为生成器')
       if (next.done) {
+        if (typeof name !== 'string') return values(next.value)
         if (next.value !== undefined && typeof next.value !== 'string') throw Error('动作结果须为文本')
         return (next.value ?? '') as string
       }
       if (step === limits.effects) throw Error('插件操作超过 12 步')
       const req = next.value
-      if (!isObject(req) || !['save', 'notify', 'check', 'read', 'fetch', 'model'].some(k => k === req.op) ||
+      if (!isObject(req)) throw Error('不支持的插件请求')
+      if (req.op === 'service') {
+        if (typeof req.service !== 'string' || typeof req.method !== 'string' ||
+            req.service.includes('/') || req.method.includes('/')) throw Error('服务标识不合法')
+        values(req.input)
+      } else if (!['save', 'notify', 'check', 'read', 'fetch', 'model', 'git'].some(k => k === req.op) ||
           (req.op !== 'save' && (typeof req.value !== 'string' || req.value.length > 8192))) throw Error('不支持的插件请求')
       if (req.op === 'save') values(req.value)
       const reply = await effect(req as unknown as StudioEffect)

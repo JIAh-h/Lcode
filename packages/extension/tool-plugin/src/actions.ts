@@ -1,6 +1,6 @@
 import type { ToolDefinition, ToolExecution } from '@lcode/tools'
 
-type Action = { id: string; version: string; name: string; description: string; mode: 'query' | 'check' }
+type Action = { unavailable?: string; id: string; version: string; name: string; description: string; mode: 'query' | 'check' }
 type Request = Action & { input: string; sessionId: string; callId: string; signal: AbortSignal; execution: ToolExecution | undefined }
 
 /** 工具定义保持固定。只在调用时查询当前激活版本，避免把插件列表放进模型前缀。 */
@@ -29,6 +29,7 @@ export function studioTools(deps: {
       if (typeof sessionId !== 'string' || !sessionId || typeof input !== 'string' || input.length > 4096) throw Error('缺少有效会话或输入不合法')
       const action = deps.list().find(a => a.id === id && a.version === version && a.name === name && a.mode === mode)
       if (!action) throw Error('动作未声明、已停用或版本不匹配，请重新查询')
+      if (action.unavailable) throw Error(action.unavailable)
       const { text, checks } = await deps.run({ ...action, input, sessionId, callId: call.callId, signal: opts.signal, execution: opts.execution })
       return { ...action, text, checks }
     },

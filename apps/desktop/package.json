@@ -1,6 +1,6 @@
 {
   "name": "@lcode/desktop",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Lcode 桌面应用：Electron main / preload / renderer（文档 10、20 §7.1；桌面端 CJS——Electron 33 ESM 主进程加载器有兼容问题）",
   "private": true,
   "main": "dist/main.js",

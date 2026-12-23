@@ -1,0 +1,73 @@
+{
+  "$schema": "https://lcode.dev/schema/plugin-1.json",
+  "id": "demo.release",
+  "name": "发布助手",
+  "version": "1.0.0",
+  "engines": {
+    "lcode": ">=0.1.7 <0.2.0"
+  },
+  "entry": "./index.js",
+  "permissions": {
+    "spawn": {
+      "allow": [
+        "node --test"
+      ]
+    }
+  },
+  "contributes": {
+    "studio": {
+      "sdk": 2,
+      "slots": [
+        "conversation.top",
+        "settings.section"
+      ],
+      "grants": [
+        "git"
+      ],
+      "requires": [
+        {
+          "service": "git.changes",
+          "version": 1,
+          "method": "list",
+          "mode": "check",
+          "input": {},
+          "output": {
+            "summary": "string",
+            "count": "number"
+          }
+        },
+        {
+          "service": "project.checks",
+          "version": 1,
+          "method": "run",
+          "mode": "check",
+          "input": {},
+          "output": {
+            "status": "string"
+          }
+        },
+        {
+          "service": "hosting.release",
+          "version": 1,
+          "method": "draft",
+          "mode": "query",
+          "input": {
+            "title": "string",
+            "summary": "string",
+            "status": "string"
+          },
+          "output": {
+            "draft": "string"
+          }
+        }
+      ],
+      "actions": [
+        {
+          "name": "draft",
+          "description": "读取 Git 变更，执行项目测试，生成本地发布草稿。不会上传或创建 Release。",
+          "mode": "check"
+        }
+      ]
+    }
+  }
+}

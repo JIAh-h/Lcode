@@ -1,0 +1,36 @@
+{
+  "$schema": "https://lcode.dev/schema/plugin-1.json",
+  "id": "demo.project",
+  "name": "项目测试报告",
+  "version": "1.0.0",
+  "engines": {
+    "lcode": ">=0.1.7 <0.2.0"
+  },
+  "entry": "./index.js",
+  "permissions": {
+    "spawn": {
+      "allow": [
+        "node --test"
+      ]
+    }
+  },
+  "contributes": {
+    "studio": {
+      "sdk": 2,
+      "slots": [],
+      "grants": [],
+      "provides": [
+        {
+          "service": "project.checks",
+          "version": 1,
+          "method": "run",
+          "mode": "check",
+          "input": {},
+          "output": {
+            "status": "string"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -5,4 +5,4 @@ export type {
   PluginManifest,
   PluginPermissions,
 } from "./manifest.ts";
-export { STUDIO_SLOTS, STUDIO_GRANTS, type StudioContribution } from './manifest.ts'
+export { STUDIO_SLOTS, STUDIO_GRANTS, type StudioContribution, type ServiceShape, type StudioContract, type StudioRequirement } from './manifest.ts'

@@ -119,3 +119,15 @@ function caught(fn: () => unknown): unknown {
   }
   throw new Error("预期 manifest 校验失败");
 }
+
+it('服务可独立提供，契约严格区分版本、输入输出、选配与提供方', () => {
+  const api = { service: 'repo.changes', version: 1, method: 'list', mode: 'query', input: {}, output: { count: 'number' } }
+  const parse = (provides: unknown, requires?: unknown) => parsePluginManifest({ ...base,
+    contributes: { studio: { sdk: 2, provides, ...(requires === undefined ? {} : { requires }) } } })
+  expect(parse([api], [{ ...api, service: 'other.api', provider: 'demo.other', optional: true }]).contributes.studio?.provides).toEqual([api])
+  for (const bad of [null, [42], [api, api], Array(13).fill(api), [{ ...api, version: 0 }], [{ ...api, optional: true }],
+    [{ ...api, method: 'constructor' }], [{ ...api, output: { data: 'object' } }], [{ ...api, input: { prototype: 'array' } }]]) {
+    expect(() => parse(bad)).toThrow()
+  }
+  expect(() => parse([api], [{ ...api, provider: 'bad' }])).toThrow()
+})

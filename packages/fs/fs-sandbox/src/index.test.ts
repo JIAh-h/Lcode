@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,8 +20,8 @@ afterEach(async () => {
   fs = undefined
   // Windows 进程退出后可能短暂持有 cwd 句柄，仍被占用时让清理明确失败。
   const cleanup = { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }
-  if (workspace !== '') rmSync(workspace, cleanup)
-  if (outside !== '') rmSync(outside, cleanup)
+  if (workspace !== '') await rm(workspace, cleanup)
+  if (outside !== '') await rm(outside, cleanup)
   workspace = ''
   outside = ''
 })
@@ -54,6 +55,7 @@ function makeSandbox(available = true, onWrap?: (mode: SandboxMode) => void): Sa
 function makeService(options: {
   readonly recordMutation?: FsMutationRecorder
   readonly available?: boolean
+  readonly subprocess?: ReturnType<typeof createLocalSubprocess>
   readonly mode?: () => SandboxMode
   readonly onWrap?: (mode: SandboxMode) => void
 } = {}): { service: ReturnType<typeof createSandboxedFs>; authority: ReturnType<typeof createFsMutationAuthority> } {
@@ -64,7 +66,7 @@ function makeService(options: {
   const service = createSandboxedFs({
     base,
     sandbox: makeSandbox(options.available !== false, options.onWrap),
-    subprocess: createLocalSubprocess(),
+    subprocess: options.subprocess ?? createLocalSubprocess(),
     workspaceRoot: workspace,
     workerSource,
     mode: options.mode ?? (() => 'workspace-write'),
@@ -92,6 +94,35 @@ describe('fs-sandbox', () => {
       expect(result).not.toHaveProperty('undo')
     }
     expect(before).toEqual([null, 'first'])
+  })
+
+  it('关闭文件执行器须等到退出通知，不能只等待终止请求发出', async () => {
+    const local = createLocalSubprocess()
+    let observed = false
+    const { service } = makeService({ subprocess: {
+      ...local,
+      async spawn(opts) {
+        const proc = await local.spawn(opts)
+        let release!: () => void
+        const terminated = new Promise<void>(resolve => { release = resolve })
+        return {
+          ...proc,
+          async killTree() {
+            await proc.killTree()
+            setImmediate(release)
+          },
+          exited: proc.exited.then(async result => {
+            await terminated
+            observed = true
+            return result
+          }),
+        }
+      },
+    } })
+    writeFileSync(join(workspace, 'sample.txt'), 'ready')
+    await service.read('sample.txt')
+    await service.dispose()
+    expect(observed).toBe(true)
   })
 
   it('搜索跳过含命中词的二进制文件并限制长行片段', async () => {

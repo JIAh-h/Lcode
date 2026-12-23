@@ -32,7 +32,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
 export function StudioSlotView({ slot, id, version }: { slot: StudioSlot; id?: string; version?: string }) {
   const { cards } = useContext(Studio)
-  return <>{cards.filter(c => (!id || c.id === id && c.version === version) && (c.views?.[slot] || (id && c.error))).map(c =>
+  return <>{cards.filter(c => (!id || c.id === id && c.version === version) && (c.views?.[slot] || (id && (c.error || (slot === 'settings.section' && c.services))))).map(c =>
     <Panel key={c.id + '@' + c.version} card={c} slot={slot} />)}</>
 }
 
@@ -73,10 +73,13 @@ function Panel({ card, slot, preview = false }: { card: Card; slot: StudioSlot; 
     finally { setBusy(false); refresh() }
   }
   if (card.error) return <div role="alert">{card.error}</div>
-  if (!view) return null
+  const services = slot === 'settings.section' ? card.services : undefined
+  if (!view && !services) return null
   return <section className={'studio-panel' + (compact ? ' compact' : '')} data-plugin={card.id} data-slot={slot} aria-busy={busy}>
     <header><strong>{card.name}</strong><small>{preview ? slot : 'v' + card.version}</small></header>
-    {view.nodes.map((n, index) => <Control key={index + ':' + (n.key ?? n.action ?? n.type)}
+    {services && <ServicePanel services={services} disabled={busy || preview}
+      bind={(key, provider) => void send({ op: 'bind', key, provider })} />}
+    {view?.nodes.map((n, index) => <Control key={index + ':' + (n.key ?? n.action ?? n.type)}
       node={n} disabled={busy || preview} value={card.config[n.key ?? ''] ?? n.value}
       change={value => void send({ op: 'change', key: n.key, value })}
       act={() => void send({ op: 'act', action: n.action })} />)}
@@ -109,4 +112,31 @@ function Control({ node: n, disabled, value, change, act }: {
       onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
       onBlur={e => { if (String(value ?? '') !== e.target.value) change(n.type === 'number' ? e.target.valueAsNumber : e.target.value) }} />}
   </label>
+}
+
+export function ServicePanel({ services, disabled, bind }: {
+  services: NonNullable<StudioSnapshot['services']>
+  disabled: boolean
+  bind: (key: string, provider: string) => void
+}) {
+  return <div className="studio-services">
+    {services.provides.length > 0 && <div><strong>提供的服务</strong>
+      {services.provides.map(key => <code key={key}>{key}</code>)}</div>}
+    {services.requires.length > 0 && <strong>依赖服务</strong>}
+    {services.requires.map(dep => <div key={dep.key} className="studio-dependency">
+      <label className="studio-line">
+        <span>{dep.key} <small>v{dep.version}{dep.optional ? ' · 可选' : ''}</small></span>
+        {dep.fixed ? <code>{dep.selected}</code> :
+          <select disabled={disabled} value={dep.selected} onChange={e => bind(dep.key, e.target.value)}>
+            <option value="">{dep.provider && !dep.selected ? '自动 · ' + dep.provider : '自动匹配'}</option>
+            {dep.selected && !dep.candidates.includes(dep.selected) &&
+              <option value={dep.selected}>{dep.selected}（不可用）</option>}
+            {dep.candidates.map(id => <option value={id} key={id}>{id}</option>)}
+          </select>}
+      </label>
+      {dep.error && <div className="studio-note">{dep.error}</div>}
+    </div>)}
+    {!!services.last?.length && <details><summary>最近一次服务调用</summary>
+      {services.last.map((line, index) => <code key={index}>{line}</code>)}</details>}
+  </div>
 }

@@ -15,11 +15,25 @@ export interface PluginPermissions {
 }
 
 export const STUDIO_SLOTS = ['theme', 'sidebar.bottom', 'conversation.top', 'settings.section'] as const
-export const STUDIO_GRANTS = ['storage', 'usage', 'media', 'notify', 'model'] as const
+export const STUDIO_GRANTS = ['storage', 'usage', 'media', 'notify', 'model', 'git'] as const
+
+export type ServiceShape = Readonly<Record<string, 'string' | 'number' | 'boolean'>>
+export type StudioContract = {
+  readonly service: string
+  readonly method: string
+  /** 服务协议版本与插件自身的 semver 独立。 */
+  readonly version: number
+  readonly mode: 'query' | 'check'
+  readonly input: ServiceShape
+  readonly output: ServiceShape
+}
+export type StudioRequirement = StudioContract & { readonly optional?: boolean; readonly provider?: string }
 
 /** SDK 2 仅执行受限脚本，所有视图均由宿主渲染。 */
 export interface StudioContribution {
   readonly sdk: 2
+  readonly provides?: readonly StudioContract[]
+  readonly requires?: readonly StudioRequirement[]
   readonly actions?: readonly { name: string; description: string; mode: 'query' | 'check' }[]
   readonly slots: readonly (typeof STUDIO_SLOTS[number])[]
   readonly grants: readonly (typeof STUDIO_GRANTS[number])[]
@@ -202,7 +216,7 @@ function optionalPermissions(value: unknown): PluginPermissions {
   if (value === undefined) return {};
   if (!isRecord(value)) throw manifestInvalid("permissions 必须是对象");
   if (STUDIO_GRANTS.some(key => Object.hasOwn(value, key))) {
-    throw manifestInvalid("permissions 仅声明外部操作。storage、usage、media、notify、model 请移到 contributes.studio.grants 数组")
+    throw manifestInvalid("permissions 仅声明外部操作。storage、usage、media、notify、model、git 请移到 contributes.studio.grants 数组")
   }
   rejectUnknown(value, ["fs", "network", "spawn", "env"]);
   return {
@@ -246,16 +260,45 @@ function namedRule(
   return entries === undefined ? {} : { [key]: entries };
 }
 
+function contracts(studio: Record<string, unknown>, key: 'provides' | 'requires') {
+  if (!Object.hasOwn(studio, key)) return []
+  const entries = studio[key]
+  if (!Array.isArray(entries) || entries.length > 12) throw manifestInvalid(key + ' 须为至多 12 项的数组')
+  const seen = new Set<string>()
+  const identifier = (v: string) => /^[a-zA-Z][a-zA-Z0-9_]{0,47}$/.test(v) && !Object.hasOwn(Object.prototype, v)
+  for (const item of entries) {
+    if (!isRecord(item)) throw manifestInvalid('服务契约必须是对象')
+    rejectUnknown(item, ['service', 'method', 'version', 'mode', 'input', 'output', ...(key === 'requires' ? ['optional', 'provider'] : [])])
+    const service = requiredString(item, 'service')
+    const method = requiredString(item, 'method')
+    const id = service + '/' + method
+    if (!PLUGIN_ID.test(service) || service.length > 80 || !identifier(method) || seen.has(id) ||
+        typeof item.version !== 'number' || !Number.isSafeInteger(item.version) || item.version < 1 ||
+        (item.mode !== 'query' && item.mode !== 'check') ||
+        ('optional' in item && typeof item.optional !== 'boolean') ||
+        ('provider' in item && !PLUGIN_ID.test(requiredString(item, 'provider')))) throw manifestInvalid('服务标识、版本或模式无效，方法不可重复')
+    seen.add(id)
+    for (const field of ['input', 'output']) {
+      const shape = Object.entries(requiredRecord(item, field))
+      if (shape.length > 32 || shape.some(([k, v]) => !identifier(k) || !['string', 'number', 'boolean'].some(t => t === v)))
+        throw manifestInvalid('服务字段仅支持 string、boolean 和 number，每个对象最多 32 项')
+    }
+  }
+  return entries as StudioRequirement[]
+}
+
 function optionalContributes(value: unknown): PluginContributes {
   if (value === undefined) return {};
   if (!isRecord(value)) throw manifestInvalid("contributes 必须是对象");
   if ("studio" in value) {
     rejectUnknown(value, ["studio"])
     const studio = requiredRecord(value, "studio")
-    rejectUnknown(studio, ["sdk", "slots", "grants", "actions"])
+    rejectUnknown(studio, ["sdk", "slots", "grants", "actions", "provides", "requires"])
     if (studio.sdk !== 2) throw manifestInvalid("不支持的插件 SDK")
     const slots = optionalStringArray(studio, "slots") ?? []
     const grants = optionalStringArray(studio, "grants") ?? []
+    const provides = contracts(studio, 'provides')
+    const requires = contracts(studio, 'requires')
     const actions = studio.actions ?? []
     if (!Array.isArray(actions) || actions.length > 8) throw manifestInvalid("actions 须为最多 8 项的数组")
     const seen = new Set<string>()
@@ -269,12 +312,13 @@ function optionalContributes(value: unknown): PluginContributes {
       }
       seen.add(name)
     }
-    if ((!slots.length && !actions.length) || slots.some(v => !STUDIO_SLOTS.some(k => k === v)) ||
+    if ((!slots.length && !actions.length && !provides.length) || slots.some(v => !STUDIO_SLOTS.some(k => k === v)) ||
         grants.some(v => !STUDIO_GRANTS.some(k => k === v)) ||
         new Set(slots).size !== slots.length || new Set(grants).size !== grants.length) {
       throw manifestInvalid("不支持或重复的 SDK 2 插槽或权限")
     }
-    return { studio: { sdk: 2, slots, grants, ...(actions.length ? { actions } : {}) } as StudioContribution }
+    return { studio: { sdk: 2, slots, grants, ...(actions.length ? { actions } : {}),
+      ...(provides.length ? { provides } : {}), ...(requires.length ? { requires } : {}) } as StudioContribution }
   }
   rejectUnknown(value, ["tools", "services", "promptSections", "client", "routes"]);
   const tools = optionalStringArray(value, "tools");
