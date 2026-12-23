@@ -13,7 +13,7 @@ import { setAppearance, appearance, accents, fonts, themes } from '../store/appe
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
 import { PopMenu } from '../components/PopMenu.tsx'
 import { toast } from '../components/toast.ts'
-import { setLocale, t, useLocale } from '../i18n/index.ts'
+import { getLocale, setLocale, t, useLocale } from '../i18n/index.ts'
 import { useUiPrefs } from '../store/uiPrefs.ts'
 import { choosePermissionPreset, syncPermissionPresetFromMain } from '../store/permissionSync.ts'
 import type { PermissionPresetState } from '../store/permissionSync.ts'
@@ -1782,7 +1782,10 @@ function AboutSection() {
     if (!api || !state.version || pending) return
     setPending(true)
     try {
-      await api[action](state.version)
+      if (action === 'download') await api.download(state.version)
+      else await api.install(state.version, {
+        locale: getLocale(), theme: document.documentElement.dataset.theme ?? 'light', accent: appearance().accent,
+      })
     } catch {
       toast(t(action === 'download' ? '下载更新失败' : '安装更新失败'))
     } finally {

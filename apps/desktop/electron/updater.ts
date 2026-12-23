@@ -1,6 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { log } from './logger.ts'
+import { showUpdateConfirmation, type UpdateAppearance } from './update-confirm.ts'
 
 /**
  * **自动更新**（Windows NSIS 安装器路径）。
@@ -64,10 +65,12 @@ export interface UpdateState {
 }
 
 let state: UpdateState = { status: 'idle', canInstall: false }
+let confirming: AbortController | undefined
 /** 主窗口引用：推送状态变化用。 */
 let mainWindowRef: (() => BrowserWindow | null) | null = null
 
 function setState(next: Omit<UpdateState, 'canInstall'>): void {
+  if (next.status !== 'downloaded' || next.version !== state.version) confirming?.abort()
   state = { ...next, canInstall: next.status === 'downloaded' }
   const win = mainWindowRef?.() ?? null
   if (win !== null && !win.isDestroyed()) {
@@ -220,25 +223,20 @@ async function downloadUpdate(version: string): Promise<void> {
   }
 }
 
-let confirming = false
-
-async function confirmInstall(win: BrowserWindow, version: string): Promise<void> {
+async function confirmInstall(win: BrowserWindow, version: string, appearance?: UpdateAppearance): Promise<void> {
   if (confirming || !version || state.status !== 'downloaded' || version !== state.version) return
-  confirming = true
+  confirming = new AbortController()
   try {
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'question', title: 'Lcode', message: '现在重启并安装 Lcode v' + version + '？',
-      detail: '重启会中断正在运行的任务。选择稍后，关闭应用时也不会安装。',
-      buttons: ['稍后', '重启并安装'], defaultId: 0, cancelId: 0, noLink: true,
-    })
-    if (response !== 1 || win.isDestroyed() || state.status !== 'downloaded' || state.version !== version) return
+    const accepted = await showUpdateConfirmation(win, version, confirming.signal, appearance)
+    if (!accepted || confirming.signal.aborted || win.isDestroyed() || win !== mainWindowRef?.() ||
+        state.status !== 'downloaded' || state.version !== version) return
     setState({ status: 'installing', version })
     log.info('update', '用户确认安装，重启中', { version })
     autoUpdater.quitAndInstall(false, true)
   } catch (err) {
     setState({ status: 'error', error: err instanceof Error ? err.message : String(err) })
   } finally {
-    confirming = false
+    confirming = undefined
   }
 }
 
@@ -254,8 +252,8 @@ export function registerUpdateIpc(): void {
   ipcMain.handle('lcode:update.download', (event, version: string) => {
     if (senderWindow(event)) return downloadUpdate(version)
   })
-  ipcMain.handle('lcode:update.install', (event, version: string) => {
+  ipcMain.handle('lcode:update.install', (event, version: string, appearance?: UpdateAppearance) => {
     const win = senderWindow(event)
-    if (win) return confirmInstall(win, version)
+    if (win) return confirmInstall(win, version, appearance)
   })
 }

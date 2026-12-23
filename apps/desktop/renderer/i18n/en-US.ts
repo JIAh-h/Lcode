@@ -1080,6 +1080,9 @@ export const EN: Readonly<Record<string, string>> = {
   '检查中…': 'Checking…',
   '检查更新': 'Check for updates',
   '重启并安装': 'Restart and install',
+  '重启以完成更新？': 'Restart to finish updating?',
+  '重启会中断正在运行的任务。': 'Restarting interrupts running tasks.',
+  '选择“稍后”可继续工作，退出时不会自动安装更新。': 'Choose Later to skip installation, even when you quit.',
   '应用内更新仅适用于安装版。便携版和开发版需手动下载新版本。': 'In-app updates require an installed build. Download updates manually for portable and development builds.',
   '例如：\n- 回答用中文，代码注释用英文\n- 提交信息用约定式提交':
     'For example:\n- Answer in Chinese, code comments in English\n- Use conventional commits',

@@ -19,7 +19,13 @@ if (!process.versions.electron) {
   try {
     const { buildSync } = require('esbuild')
     const opts = { absWorkingDir: desktop, bundle: true, external: ['electron'], platform: 'node', format: 'cjs' }
+    const vite = path.join(path.dirname(require.resolve('vite/package.json')), 'bin', 'vite.js')
+    const ui = spawnSync(process.execPath, [vite, 'build', '--outDir', path.join(dir, 'renderer')], {
+      cwd: desktop, windowsHide: true, encoding: 'utf8',
+    })
+    assert.equal(ui.status, 0, String(ui.error || ui.stderr))
     buildSync({ ...opts, entryPoints: ['electron/preload.ts'], outfile: path.join(dir, 'preload.cjs') })
+    buildSync({ ...opts, entryPoints: ['electron/update-confirm-preload.ts'], outfile: path.join(dir, 'update-confirm-preload.js') })
     buildSync({ ...opts, stdin: {
       contents: "export * from './electron/updater.ts'; export { autoUpdater } from 'electron-updater'",
       resolveDir: desktop, loader: 'ts',
@@ -38,7 +44,7 @@ if (!process.versions.electron) {
       console.log(mode, report)
       assert.equal(report.packages, mode === 'check' ? 0 : 1)
       assert.deepEqual(report.installs, mode === 'install' ? [false] : [])
-      assert.equal(report.confirmations, mode === 'cancel' || mode === 'install' ? 1 : 0)
+      assert.equal(report.confirmations, mode === 'cancel' ? 6 : mode === 'install' ? 1 : 0)
     }
   } finally {
     if (path.dirname(dir) === out) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
@@ -75,13 +81,14 @@ if (!process.versions.electron) {
     autoUpdater.updateConfigPath = path.join(data, 'updater.yml')
     fs.writeFileSync(path.join(data, 'updater.yml'), 'updaterCacheDirName: lcode-test\n')
     autoUpdater.doInstall = opts => { report.installs.push(opts.isSilent); return true }
-    dialog.showMessageBox = async () => { report.confirmations++; return { response: mode === 'install' ? 1 : 0 } }
+    dialog.showMessageBox = async () => { throw Error('更新确认不应调用系统弹窗') }
     const win = new BrowserWindow({
       show: false, webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(dir, 'preload.cjs') },
     })
     initAutoUpdate(() => win, mode === 'check')
     registerUpdateIpc()
     await win.loadURL('data:text/html,<title>Update test</title>')
+    assert.equal(await win.webContents.executeJavaScript('typeof window.updatePrompt'), 'undefined')
     const invoke = code => win.webContents.executeJavaScript('window.lcode.update.' + code)
     assert.equal((await invoke('state()')).status, 'idle')
     if (mode === 'check') await once(autoUpdater, 'update-available')
@@ -101,7 +108,50 @@ if (!process.versions.electron) {
       fs.writeFileSync(path.join(data, 'result.json'), JSON.stringify(report))
       feed.close()
     })
-    if (mode === 'install' || mode === 'cancel') await invoke('install("0.1.7")')
+    async function confirm(action) {
+      const dark = action === 'dismiss'
+      const appearance = dark ? { locale: 'en-US', theme: 'dark', accent: '#7C3AED' } : {}
+      const pending = invoke('install("0.1.7", ' + JSON.stringify(appearance) + ')')
+      for (let n = 0; n < 200 && !win.contentView.children.length; n++) {
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      assert.equal(win.contentView.children.length, 1, '更新确认页未显示')
+      const view = win.contentView.children[0]
+      const page = view.webContents
+      assert.equal(view.getBounds().y, 38)
+      const run = code => page.executeJavaScript(code)
+      assert.equal(await run('typeof window.lcode'), 'undefined')
+      assert.equal(await run('document.documentElement.dataset.theme'), dark ? 'dark' : 'light')
+      assert.equal(await run('document.activeElement.textContent'), dark ? 'Later' : '稍后')
+      assert.match(await run('document.body.innerText'), /v0\.1\.6.*v0\.1\.7/)
+      assert.equal(await run('document.querySelector("dialog").open'), true)
+      assert.equal(await run('getComputedStyle(document.documentElement).getPropertyValue("--personal-accent")'),
+        dark ? '#7C3AED' : '#2563EB')
+      report.confirmations++
+      await invoke('install("0.1.7")')
+      assert.equal(win.contentView.children.length, 1)
+      assert.deepEqual(report.installs, [])
+      if (action === 'close') { win.close(); return }
+      if (action === 'escape') {
+        page.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
+        page.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
+      } else if (action === 'destroy') page.close()
+      else {
+        const selector = { later: '.btn:not(.primary)', install: '.primary', dismiss: '.dismiss', mask: 'dialog' }[action]
+        await run('document.querySelector("' + selector + '").click()')
+      }
+      if (action === 'install') return
+      await pending
+      assert.equal(win.contentView.children.length, 0)
+      assert.equal((await invoke('state()')).status, 'downloaded')
+      assert.deepEqual(report.installs, [])
+    }
+    if (mode === 'cancel') {
+      await invoke('install("0.1.6")')
+      for (const action of ['later', 'dismiss', 'mask', 'escape', 'destroy', 'close']) await confirm(action)
+      return
+    }
+    if (mode === 'install') await confirm('install')
     if (mode !== 'install') win.close()
   }).catch(err => {
     console.error(err)

@@ -198,6 +198,7 @@ module.exports = {
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,
+    include: join(__dirname, 'installer.nsh'),
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
     shortcutName: 'Lcode',

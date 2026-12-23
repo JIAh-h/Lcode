@@ -104,6 +104,11 @@ const TARGETS = [
     out: join(desktopRoot, 'dist', 'preload.js'),
     extra: {},
   },
+  {
+    entry: join(desktopRoot, 'electron', 'update-confirm-preload.ts'),
+    out: join(desktopRoot, 'dist', 'update-confirm-preload.js'),
+    extra: {},
+  },
 ]
 
 const watch = process.argv.includes('--watch')
