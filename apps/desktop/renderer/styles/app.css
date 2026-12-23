@@ -661,24 +661,10 @@ body.resizing { cursor: col-resize; user-select: none; }
 
 .page { max-width: 760px; margin: 0 auto; padding: var(--s7) var(--s6); display: flex; flex-direction: column; gap: var(--s5); }
 .page h2 { font-size: 18px; }
-/* 回放页标题行：左侧返回按钮 + 标题（回放是独立路由，必须能回会话） */
-.replay-head { display: flex; align-items: center; gap: 10px; }
-.replay-head h2 { margin: 0; }
-.replay-back { flex: none; padding: 3px 9px; border: 1px solid var(--border-subtle); border-radius: var(--r2); background: var(--bg-panel); color: var(--text-secondary); font-size: 12.5px; cursor: pointer; }
-.replay-back:hover { background: var(--bg-inset); color: var(--text-primary); }
 .page p { font-size: 13px; color: var(--text-secondary); }
 .page-actions { display: flex; gap: var(--s3); }
 .recovery-summary, .fork-detail { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s4); border: 1px solid var(--border-subtle); border-radius: var(--r3); font-size: 12.5px; background: var(--bg-panel); }
 
-/* ── P3 回放 ── */
-.replay-layout { display: flex; gap: var(--s5); }
-.replay-list { display: flex; flex-direction: column; gap: var(--s2); width: 120px; }
-.replay-item { padding: var(--s3) var(--s4); border-radius: var(--r2); font-size: 12.5px; border: 1px solid var(--border-subtle); }
-.replay-item.active { background: var(--accent-weak); border-color: var(--accent); }
-.replay-snapshots { flex: 1; display: flex; flex-direction: column; gap: var(--s4); }
-.snap { border: 1px solid var(--border-subtle); border-radius: var(--r3); padding: var(--s4); background: var(--bg-panel); }
-.snap h4 { font-size: 12px; color: var(--text-secondary); margin-bottom: var(--s3); }
-.snap pre { font-size: 12px; white-space: pre-wrap; color: var(--text-primary); }
 
 /* ── P5 设置 ── */
 .settings-layout { display: flex; gap: var(--s6); }
@@ -1491,9 +1477,6 @@ body.noside .side { display: none; }
 .tool-diff-line { min-width: max-content; padding: 0 8px; white-space: pre; }
 .tool-diff-line.add { background: var(--diff-add-bg); color: var(--diff-add-fg); }
 .tool-diff-line.del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
-.replay-cards { display: flex; min-width: 0; flex-direction: column; gap: 8px; }
-.checkpoint-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.checkpoint { display: inline-flex; align-items: center; min-height: 25px; padding: 3px 8px; border: 1px solid var(--border-subtle); border-radius: 999px; color: var(--text-secondary); font-size: 11.5px; }
 @media (max-width: 720px) {
   .toolcard-summary { max-width: 40%; }
   .toolcard-title { max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

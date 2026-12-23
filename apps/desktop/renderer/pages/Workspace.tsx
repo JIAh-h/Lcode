@@ -811,7 +811,7 @@ export function WorkspacePage() {
           )}
         </span>
         <span className="wsp" />
-        <button className="ticon" title={t('回放时间轴')} onClick={() => navigate(`/sessions/${sessionId}/replay`)}>
+        <button className="ticon" title={t('回放时间轴')} aria-label={t('回放时间轴')} onClick={() => navigate(`/sessions/${sessionId}/replay`)}>
           <Glyph name="history" />
         </button>
         <button

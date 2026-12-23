@@ -138,6 +138,7 @@ export interface SessionBridge {
   }>
   fork(input: { readonly source_session_id: string; readonly boundary: number }): Promise<{ readonly session_id: string }>
   history(input: { readonly session_id: string; readonly up_to_seq: number }): Promise<HistorySnapshot>
+  diff?(input: { readonly session_id: string; readonly seq: number }): Promise<unknown>
   body(input: { readonly session_id: string; readonly seq: number }): Promise<HistoryBodyResult>
   why(input: { readonly session_id: string; readonly call_seq: number }): Promise<unknown>
   checkpoints(input: { readonly session_id: string }): Promise<readonly { readonly turn: number; readonly end_seq: number; readonly ended_at: number; readonly reason: string }[]>

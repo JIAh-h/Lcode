@@ -100,7 +100,8 @@ function callArgs(call: ToolCardCall): JsonRecord | null {
 function summary(call: ToolCardCall, result: ToolCardResult | undefined, card: CardType): string {
   const args = callArgs(call)
   const data = resultData(result)
-  if (card === 'terminal') return String(data?.['description'] ?? args?.['description'] ?? t('命令执行中'))
+  if (card === 'terminal') return String(data?.['description'] ?? args?.['description'] ??
+    (result === undefined ? t('命令执行中') : result.message.isError ? t('失败') : t('已完成')))
   if (card === 'read') return String(data?.['path'] ?? args?.['path'] ?? t('文件内容'))
   if (card === 'diff') return String(data?.['path'] ?? args?.['path'] ?? t('文件变更'))
   if (card === 'search') return String(args?.['pattern'] ?? args?.['path'] ?? t('匹配文件'))
