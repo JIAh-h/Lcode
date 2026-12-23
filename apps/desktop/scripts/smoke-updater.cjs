@@ -138,7 +138,8 @@ if (!process.versions.electron) {
       } else if (action === 'destroy') page.close()
       else {
         const selector = { later: '.btn:not(.primary)', install: '.primary', dismiss: '.dismiss', mask: 'dialog' }[action]
-        await run('document.querySelector("' + selector + '").click()')
+        // 回答后窗口会被销毁，避免在已关闭的页面上等待脚本回传。
+        await run(`void setTimeout(() => document.querySelector("${selector}").click(), 50)`)
       }
       if (action === 'install') return
       await pending

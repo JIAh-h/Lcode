@@ -8,7 +8,14 @@ import { showConfirmation, type UpdateAppearance } from './update-confirm.ts'
 import { log } from './logger.ts'
 
 const preference = () => join(app.getPath('userData'), 'automation-tray.enabled')
-const login = { name: 'Lcode', path: process.execPath, args: ['--automation-tray'] }
+// Electron 33 在 Windows 读取 openAtLogin 时固定查询 AppUserModelID。
+// 写入与删除也用该默认键，且为带空格的安装路径保留命令行引号。
+const login = { path: `"${process.execPath}"`, args: ['--automation-tray'] }
+function setLogin(on: boolean) {
+  app.setLoginItemSettings({ ...login, openAtLogin: on, enabled: true })
+  if (app.getLoginItemSettings(login).openAtLogin !== on)
+    throw Error('无法更改 Windows 登录启动项，请检查系统启动设置')
+}
 const canLogin = () => process.platform === 'win32' && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR &&
   existsSync(join(process.resourcesPath, 'app-update.yml'))
 let runner: Automation | undefined
@@ -110,14 +117,15 @@ export function installAutomation(win: BrowserWindow, runtime: () => Promise<Age
       }
       case 'login':
         if (!canLogin() || !tray || typeof req.enabled !== 'boolean') throw Error('请先启用 Windows 托盘')
-        if (!req.enabled || await confirm('登录时启动 Lcode？', '登录 Windows 时自动启动应用，运行已授权的计划。', '确认启用'))
-          app.setLoginItemSettings({ ...login, openAtLogin: req.enabled })
+        if (!req.enabled || await confirm('登录时启动 Lcode？', '登录 Windows 时自动启动应用，运行已授权的计划。', '确认启用')) {
+          if (req.enabled && (!tray || leaving)) throw Error('请先启用 Windows 托盘')
+          setLogin(req.enabled)
+        }
         break
       case 'background': {
         if (typeof req.enabled !== 'boolean') throw Error('无效设置')
         if (req.enabled && !await confirm('关闭窗口后继续运行？', '应用将保留在系统托盘，可通过托盘菜单完全退出。', '确认启用')) break
-        if (!req.enabled && canLogin() && app.getLoginItemSettings(login).openAtLogin)
-          app.setLoginItemSettings({ ...login, openAtLogin: false })
+        if (!req.enabled && canLogin() && app.getLoginItemSettings(login).openAtLogin) setLogin(false)
         setTray(win, req.enabled)
         writeFileSync(preference(), req.enabled ? 'on' : 'off')
         break

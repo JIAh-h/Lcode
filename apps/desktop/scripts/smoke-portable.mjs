@@ -196,8 +196,12 @@ async function waitForDevTools(portNumber, processHandle, timeoutMs) {
 // 仅在上面校验过安装目录的 GitHub 临时 Windows runner 中切换真实启动项。
 async function verifyInstalledAutomation(cdp, port) {
   const settings = () => cdp.eval("window.lcode.automation({op:'list'})")
+  // 独立核对注册表，避免 Electron 的读回值与 UI 同时误报。
+  const startup = () => execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    "$ErrorActionPreference='Stop'; [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'dev.lcode.desktop', $null)",
+  ], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).trim()
   const before = await settings()
-  if (!before.canLogin || before.login || before.background || before.fault) throw Error('安装版后台初始状态异常')
+  if (!before.canLogin || before.login || before.background || before.fault || startup()) throw Error('安装版后台初始状态异常')
   for (const op of ['background', 'login']) {
     await cdp.eval(`void (window.automationResult = window.lcode.automation({op:'${op}',enabled:true}))`)
     const prompt = await connect(port, true)
@@ -215,8 +219,10 @@ async function verifyInstalledAutomation(cdp, port) {
     const result = await cdp.eval('window.automationResult')
     if (!result[op]) throw Error('后台设置未生效 ' + op)
   }
+  if (startup().toLowerCase() !== `"${installed}" --automation-tray`.toLowerCase() || !(await settings()).login)
+    throw Error('Windows 登录启动项的路径、托盘参数或状态不正确')
   const disabled = await cdp.eval("window.lcode.automation({op:'background',enabled:false})")
-  if (disabled.login || disabled.background) throw Error('关闭托盘未清除启动项')
+  if (disabled.login || disabled.background || startup()) throw Error('关闭托盘未清除启动项')
   console.log('安装版后台授权、Windows 登录启动与取消通过')
 }
 

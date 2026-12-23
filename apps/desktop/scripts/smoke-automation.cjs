@@ -57,7 +57,9 @@ if (!process.versions.electron) {
       const page=win.contentView.children[0].webContents
       assert.equal(await page.executeJavaScript('typeof window.lcode'),'undefined')
       assert.ok((await page.executeJavaScript('document.querySelector("#update-detail").innerText')).includes(expected))
-      await page.executeJavaScript("document.querySelector('.update-actions .btn"+(yes?'.primary':'')+"').click()")
+      // 回答会立即销毁确认页。先让 executeJavaScript 返回，再以视图移除和实际授权结果为准。
+      const selector = yes ? '.update-actions .btn.primary' : '.update-actions .btn:not(.primary)'
+      await page.executeJavaScript(`void setTimeout(() => document.querySelector("${selector}").click(), 50)`)
       await until(()=>win.contentView.children.length===0)
       await wait(200)
     }
