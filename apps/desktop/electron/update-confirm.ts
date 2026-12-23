@@ -7,6 +7,13 @@ export type UpdateAppearance = { locale: string; theme: string; accent: string }
 export function showUpdateConfirmation(
   win: BrowserWindow, version: string, signal: AbortSignal, appearance?: UpdateAppearance,
 ): Promise<boolean> {
+  return showConfirmation(win, { version }, signal, appearance)
+}
+
+export function showConfirmation(
+  win: BrowserWindow, prompt: { version: string } | { title: string; body: string; accept: string },
+  signal: AbortSignal, appearance?: UpdateAppearance,
+): Promise<boolean> {
   const view = new WebContentsView({
     webPreferences: {
       preload: join(__dirname, 'update-confirm-preload.js'),
@@ -26,7 +33,7 @@ export function showUpdateConfirmation(
   return new Promise<boolean>((resolve, reject) => {
     let settled = false
     let shown = false
-    const timer = setTimeout(() => finish(false, new Error('更新确认界面加载超时')), 10000)
+    const timer = setTimeout(() => finish(false, new Error('确认界面加载超时')), 10000)
     const cancel = () => finish(false)
     function finish(accepted: boolean, error?: Error) {
       if (settled) return
@@ -65,7 +72,7 @@ export function showUpdateConfirmation(
     })
     void page.loadFile(join(__dirname, 'renderer', 'update-confirm.html'), {
       query: {
-        current: app.getVersion(), version,
+        current: app.getVersion(), ...prompt,
         locale: appearance?.locale === 'en-US' ? 'en-US' : 'zh-CN',
         theme: appearance?.theme === 'dark' ? 'dark' : 'light',
         accent: typeof appearance?.accent === 'string' ? appearance.accent.slice(0, 7) : '',

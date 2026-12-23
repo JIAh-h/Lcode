@@ -1,6 +1,6 @@
 {
   "name": "@lcode/model-router",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "冻结单回合模型选择的可组合路由 provider",
   "type": "module",
   "private": true,

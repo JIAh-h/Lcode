@@ -10,6 +10,7 @@ import { runEvalCommand } from './eval.ts'
 import { runIndexCommand, runSessionsCommand } from './sessions.ts'
 import { runTaskCommand } from './run.ts'
 import { runJobsCommand } from './jobs.ts'
+import { runAutomationCommand } from './automation.ts'
 import { runPluginsCommand } from './plugins.ts'
 import { createAgentRuntime } from '@lcode/lcode-desktop'
 import { resolveLcodeHome } from '@lcode/util'
@@ -31,6 +32,7 @@ export interface CliOptions {
   runArgv?: string[] | undefined
   /** 内存作业查询入口；不跨进程恢复。 */
   jobsArgv?: string[] | undefined
+  automationArgv?: string[]
   /** 本地插件管理；真实生命周期仍由共享 Runtime 承担。 */
   pluginsArgv?: string[] | undefined
   /** 编码评测集（真实模型；不属于 CI） */
@@ -58,6 +60,10 @@ export function parseArgs(argv: readonly string[]): CliOptions {
   }
   if (first === 'run') {
     opts.runArgv = [...argv.slice(1)]
+    return opts
+  }
+  if (first === 'automation') {
+    opts.automationArgv = argv.slice(1)
     return opts
   }
   if (first === 'jobs') {
@@ -126,6 +132,7 @@ const USAGE = `Lcode CLI — 可用命令：
   lcode run --session <id> "/continue-task 补充说明"
   lcode run --session <id> <补充要求> [--trust-workspace]
   lcode jobs list                 查看活动作业的驻留语义
+  lcode automation --help        计划、授权、运行和管理本地自动化
   lcode jobs kill <id>            仅原运行时可执行；新 CLI 会明确拒绝接管
 
 插件（仅本地目录快照；启动必须通过系统沙箱）
@@ -161,6 +168,10 @@ async function main(): Promise<void> {
   }
   if (opts.runArgv !== undefined) {
     process.exitCode = await runTaskCommand(opts.runArgv)
+    return
+  }
+  if (opts.automationArgv !== undefined) {
+    process.exitCode = await runAutomationCommand(opts.automationArgv)
     return
   }
   if (opts.jobsArgv !== undefined) {

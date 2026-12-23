@@ -1,6 +1,6 @@
 {
   "name": "@lcode/compaction-prune",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "压缩-剪枝（轻量先行）",
   "type": "module",
   "private": true,

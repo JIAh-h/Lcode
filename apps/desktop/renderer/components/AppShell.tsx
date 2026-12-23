@@ -1,4 +1,5 @@
 import { StudioSlotView } from '../components/Studio.tsx'
+import { AutomationPanel } from './AutomationPanel.tsx'
 import { hasUpdate, UpdateContext, useAppUpdate } from '../store/updateState.ts'
 import { FlightMark, Glyph } from './WorkspaceArt.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -94,6 +95,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const searchRef = useRef<HTMLInputElement>(null)
   const filter = query.trim().toLowerCase()
   const [sideOpen, setSideOpen] = useState(true)
+  const [automationOpen, setAutomationOpen] = useState(false)
   const leftPanel = useResizablePanel({
     storageKey: 'lcode.layout.leftWidth',
     defaultWidth: 250,
@@ -742,6 +744,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </svg>
                 {t('打开文件夹…')}
               </a>
+              <a href="#automation" onClick={e => { e.preventDefault(); setAutomationOpen(true) }}>
+                <Glyph name="automation" size={15}/>{t('自动化')}
+              </a>
             </nav>
             <div className="session-filter">
               <Glyph name="search" size={15} />
@@ -866,6 +871,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </>
         )}
         <main className="content"><UpdateContext.Provider value={appUpdate}>{children}</UpdateContext.Provider></main>
+        {automationOpen && <AutomationPanel close={() => setAutomationOpen(false)} />}
       </div>
     </div>
   )

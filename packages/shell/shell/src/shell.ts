@@ -52,6 +52,8 @@ export interface ShellRunOpts {
   readonly runInBackground?: boolean | undefined
   /** 沙箱策略（由策略层从预设解出；执行器把它交给 `ctx.sandbox.wrap`） */
   readonly sandboxPolicy?: ResolvedSandboxPolicy | undefined
+  /** 无人值守时必须实际隔离，且不能把宿主的令牌和代理变量传入项目脚本。 */
+  readonly unattended?: { readonly beforeSpawn: () => void }
   /** 执行 scope（会话/调用身份）；只用于把沙箱结果写回会话审计，不参与命令语义。 */
   readonly scope?: unknown
 }

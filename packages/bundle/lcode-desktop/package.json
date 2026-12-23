@@ -1,6 +1,6 @@
 {
   "name": "@lcode/lcode-desktop",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "桌面集束（仅装配声明，无逻辑代码）",
   "type": "module",
   "private": true,
@@ -17,6 +17,7 @@
     "@lcode/agent-presets": "workspace:*",
     "@lcode/agents-api": "workspace:*",
     "@lcode/approval": "workspace:*",
+    "@lcode/automation-local": "workspace:*",
     "@lcode/code-runtime": "workspace:*",
     "@lcode/code-index-local": "workspace:*",
     "@lcode/code-runtime-subprocess": "workspace:*",

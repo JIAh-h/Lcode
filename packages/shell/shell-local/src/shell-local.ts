@@ -71,6 +71,12 @@ export function createLocalShell(options: LocalShellOptions): CreateLocalShellRe
       }, opts.scope)
 
       const background = opts.runInBackground === true
+      if (opts.unattended) {
+        if (!wrapped.enforced || background || opts.sandboxPolicy?.mode !== 'workspace-write' ||
+            opts.sandboxPolicy.allowNetwork) throw Error('自动化要求本地工作区沙箱，禁止降级执行')
+        opts.unattended.beforeSpawn()
+        opts.signal?.throwIfAborted()
+      }
 
       if (background) return spawnBackground(options, subprocess, wrapped, cwd, opts)
       return spawnForeground(subprocess, wrapped, cwd, opts, timeoutMs)
@@ -92,7 +98,11 @@ async function spawnForeground(
   opts: ShellRunOpts,
   timeoutMs: number,
 ): Promise<ShellForegroundResult> {
-  const child = await subprocess.spawn({ argv: wrapped.wrappedArgv, cwd, env: mergedEnv(opts.env) })
+  const env = opts.unattended
+    ? Object.fromEntries(Object.entries(mergedEnv(undefined)).filter(([key]) =>
+      /^(path|pathext|systemroot|windir|comspec|temp|tmp|lang|lc_all|userprofile|systemdrive|appdata|localappdata|programdata|programfiles|os)$/i.test(key)))
+    : mergedEnv(opts.env)
+  const child = await subprocess.spawn({ argv: wrapped.wrappedArgv, cwd, env })
 
   const stdout = collector()
   const stderr = collector()
@@ -107,7 +117,8 @@ async function spawnForeground(
   }, timeoutMs)
 
   const onAbort = (): void => void child.killTree()
-  opts.signal?.addEventListener('abort', onAbort, { once: true })
+  if (opts.signal?.aborted) onAbort()
+  else opts.signal?.addEventListener('abort', onAbort, { once: true })
 
   const exited = await child.exited
 

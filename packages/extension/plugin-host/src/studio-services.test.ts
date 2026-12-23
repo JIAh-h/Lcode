@@ -40,6 +40,30 @@ const invoke = (mode: 'query' | 'check' = 'query', io: StudioIO = async () => { 
   host.invoke(main, mode, 'start', 'private input', [{ model: 'private', input: 1, cached: 0, output: 0, missing: 0 }], io, new AbortController().signal)
 
 describe('SDK 2 服务契约', () => {
+  it('后台授权固定服务源码，调用预算覆盖子服务，不能通过宿主写存储或发请求', async () => {
+    await install(peer, { provides: [check] }, checking, permission)
+    await consumer([check], 'check', permission)
+    const io = vi.fn(async () => true)
+    const plan = host.automationPlan(main, 'start')
+    expect(plan.plugins).toEqual(['demo.consumer@1.0.0','demo.provider@1.0.0'])
+    const run = (charge: (line: string) => void) =>
+      host.automate(main, 'start', '', plan.fingerprint, io, new AbortController().signal, charge)
+    await expect(run(line => { if (line === 'check') throw Error('预算耗尽') })).rejects.toThrow('预算耗尽')
+    expect(io).not.toHaveBeenCalled()
+    const calls: string[] = []
+    expect(await run(line => calls.push(line))).toBe('done')
+    expect(calls).toEqual(['demo.report/run','check'])
+    expect(io).toHaveBeenCalledTimes(1)
+    await install(peer, { provides: [check] }, checking + '\n// changed', permission)
+    await expect(run(()=>{})).rejects.toThrow('变化')
+    for (const op of ['model','save','notify','fetch','read']) {
+      await consumer([], 'check', {}, 'function* action(){yield {op:"'+op+'",value:"hello"}}')
+      const fresh = host.automationPlan(main,'start')
+      await expect(host.automate(main,'start','',fresh.fingerprint,io,new AbortController().signal,()=>{})).rejects.toThrow()
+    }
+    expect(io).toHaveBeenCalledTimes(1)
+  })
+
   it('缺失可选项可降级，升级后重新核对版本，调用不泄漏私有上下文', async () => {
     await consumer([{ ...spec, optional: true }])
     expect(await invoke()).toBe('none')

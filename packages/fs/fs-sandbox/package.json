@@ -1,6 +1,6 @@
 {
   "name": "@lcode/fs-sandbox",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "受沙箱约束的文件系统实现",
   "type": "module",
   "private": true,

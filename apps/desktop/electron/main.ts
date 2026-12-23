@@ -34,6 +34,7 @@ import type { AgentRuntime, CodeIndexService, DesktopModelFeature, DesktopServic
 import { createApprovalService } from "@lcode/approval";
 import { initLogger, log } from "./logger.ts";
 import { initAutoUpdate, registerUpdateIpc } from "./updater.ts";
+import { hideToTray, installAutomation, stopAutomation } from './automation.ts'
 import { createWebFetcher } from "@lcode/web-fetch";
 import {
   createTavilySearchBackend,
@@ -244,6 +245,7 @@ async function nativeCloseDecision(
 
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
+    show: !process.argv.includes('--automation-tray'),
     width: 1280,
     height: 800,
     minWidth: 960,
@@ -312,6 +314,7 @@ function createMainWindow(): BrowserWindow {
   win.on("close", (event) => {
     const remembered = readCloseDecision();
     if (quitting) return;
+    if (hideToTray(win)) { event.preventDefault(); return }
     if (askingClose) {
       event.preventDefault();
       return;
@@ -4021,7 +4024,8 @@ app.whenReady().then(() => {
    * - 只读，不暴露目录列表。
    */
   registerPluginAssetProtocol();
-  createMainWindow();
+  const mainWindow = createMainWindow();
+  installAutomation(mainWindow, agentRuntime);
   /*
    * 自动更新：注册 IPC（渲染层随时可读状态），并在启动 15 秒后查一次。
    *
@@ -4108,7 +4112,8 @@ app.on('before-quit', (event) => {
   // process，再以无回调的 exit 收尾，避免 Windows 上留下插件 Node 子进程。
   event.preventDefault();
   runtimeDisposing = true;
-  void runtime.dispose().catch((error: unknown) => {
+  const current = runtime;
+  void stopAutomation().catch(error => log.error('automation', '停止调度失败', error)).then(() => current.dispose()).catch((error: unknown) => {
     log.error("shutdown", "释放 runtime 失败", error);
   }).finally(() => {
     runtime = null;

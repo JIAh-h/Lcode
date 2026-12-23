@@ -1,6 +1,6 @@
 {
   "name": "@lcode/plugin-sdk",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "插件 SDK（apply/ctx/type-rpc）",
   "type": "module",
   "private": true,

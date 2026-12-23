@@ -41,7 +41,7 @@ try {
       if (!previous) await verifySandbox(cdp)
       else {
         const oldVersion = await cdp.eval('window.lcode.getVersion()')
-        if (oldVersion !== '0.1.6') throw new Error('预期从 0.1.6 升级，实际版本 ' + oldVersion)
+        if (oldVersion !== '0.1.7') throw new Error('预期从 0.1.7 升级，实际版本 ' + oldVersion)
         report('正在用旧版写入测试数据 ' + oldVersion)
       }
       if (!initial.bridge.session || !initial.bridge.model) throw new Error('portable preload 桥不完整')
@@ -99,6 +99,7 @@ try {
         throw new Error(`portable 重启后落盘记录不完整：${JSON.stringify({ savedModel, defaultModel: persisted.defaultModel, savedSession })}`)
       }
       report(`portable 重启持久化通过：${second.elapsedMs} ms`)
+      if (process.argv.includes('--upgrade-on-runner')) await verifyInstalledAutomation(cdp, second.port)
       return { firstStartMs: first.elapsedMs, restartStartMs: second.elapsedMs, rendererFrames: first.rendererFrames }
     } finally {
       cdp.close()
@@ -192,7 +193,34 @@ async function waitForDevTools(portNumber, processHandle, timeoutMs) {
   return false
 }
 
-async function connect(port) {
+// 仅在上面校验过安装目录的 GitHub 临时 Windows runner 中切换真实启动项。
+async function verifyInstalledAutomation(cdp, port) {
+  const settings = () => cdp.eval("window.lcode.automation({op:'list'})")
+  const before = await settings()
+  if (!before.canLogin || before.login || before.background || before.fault) throw Error('安装版后台初始状态异常')
+  for (const op of ['background', 'login']) {
+    await cdp.eval(`void (window.automationResult = window.lcode.automation({op:'${op}',enabled:true}))`)
+    const prompt = await connect(port, true)
+    try {
+      const ready = await prompt.eval(`new Promise(resolve => {
+        const poll = setInterval(() => {
+          const button = document.querySelector('.update-actions .primary')
+          if (button) { clearInterval(poll); resolve(typeof window.lcode === 'undefined') }
+        }, 100)
+        setTimeout(() => { clearInterval(poll); resolve(false) }, 6000)
+      })`)
+      if (!ready) throw Error('后台授权窗口加载或隔离失败')
+      await prompt.eval("void setTimeout(()=>document.querySelector('.update-actions .primary').click(),100)")
+    } finally { prompt.close() }
+    const result = await cdp.eval('window.automationResult')
+    if (!result[op]) throw Error('后台设置未生效 ' + op)
+  }
+  const disabled = await cdp.eval("window.lcode.automation({op:'background',enabled:false})")
+  if (disabled.login || disabled.background) throw Error('关闭托盘未清除启动项')
+  console.log('安装版后台授权、Windows 登录启动与取消通过')
+}
+
+async function connect(port, confirmation = false) {
   const deadline = Date.now() + 10000
   let lastTargets = []
   let lastError = ''
@@ -200,7 +228,8 @@ async function connect(port) {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
       lastTargets = targets.map((target) => ({ type: target.type, url: target.url }))
-      const page = targets.find((target) => target.type === 'page' && target.url.startsWith('file://'))
+      const page = targets.find(target => target.type === 'page' && target.url.startsWith('file://') &&
+        target.url.includes('/update-confirm.html') === confirmation)
       if (page?.webSocketDebuggerUrl !== undefined) {
         const ws = new WebSocket(page.webSocketDebuggerUrl)
         await new Promise((resolveOpen, rejectOpen) => {

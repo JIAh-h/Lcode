@@ -1,0 +1,26 @@
+{
+  "name": "@lcode/automation-local",
+  "version": "0.1.8",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@lcode/automation": "workspace:*",
+    "@lcode/orchestration-local": "workspace:*",
+    "@lcode/permission-presets": "workspace:*",
+    "@lcode/plugin-host": "workspace:*",
+    "@lcode/session-persistence-sqlite": "workspace:*",
+    "@lcode/shell": "workspace:*",
+    "@lcode/tool-shell": "workspace:*",
+    "@lcode/util": "workspace:*",
+    "isomorphic-git": "1.45.16"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit"
+  }
+}

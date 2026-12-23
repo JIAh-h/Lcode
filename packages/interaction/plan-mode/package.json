@@ -1,6 +1,6 @@
 {
   "name": "@lcode/plan-mode",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "计划模式（plan/mode 事件）",
   "type": "module",
   "private": true,

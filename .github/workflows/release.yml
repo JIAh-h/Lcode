@@ -25,12 +25,15 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [master]
 
 permissions:
   contents: write
 
 jobs:
   release:
+    # 在标记候选提交时先演练真实覆盖安装。只有版本标签可以对外发布。
+    if: startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[release-check]')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,7 +56,8 @@ jobs:
         run: |
           if ((pnpm --version) -ne '9.12.0') { throw '需要 pnpm 9.12.0' }
           $version = (Get-Content -Raw apps/desktop/package.json | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "标签与桌面版本 $version 不匹配" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw "标签与桌面版本 $version 不匹配" }
+          "LCODE_RELEASE_TAG=v$version" >> $env:GITHUB_ENV
 
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
@@ -106,7 +110,7 @@ jobs:
 
       - name: 校验版本、安装包与更新清单
         id: assets
-        run: node scripts/verify-release.mjs
+        run: node scripts/verify-release.mjs $env:LCODE_RELEASE_TAG
 
       - name: 验证 Chromium 沙箱预加载通信
         timeout-minutes: 5
@@ -116,7 +120,11 @@ jobs:
         timeout-minutes: 5
         run: pnpm --filter @lcode/desktop smoke:studio
 
-      - name: 真实安装器从 v0.1.6 升级并读取已有会话
+      - name: 验证自动化授权、托盘和重启持久化
+        timeout-minutes: 5
+        run: pnpm --filter @lcode/desktop smoke:automation
+
+      - name: 真实安装器从 v0.1.7 升级，验证已有会话和登录启动
         timeout-minutes: 8
         shell: pwsh
         env:
@@ -124,10 +132,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '需要临时 Windows runner' }
-          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.6.exe'
+          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.7.exe'
           $dest = Join-Path $env:RUNNER_TEMP 'LcodeUpgrade'
-          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.6/Lcode-Setup-0.1.6.exe' -OutFile $old -MaximumRetryCount 2
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne 'E1CEA85B3DBA942A12E8919A7B4A9BAC0E1E19AEFF5573F9A959EDFA56E7EB04') { throw '旧安装器摘要不匹配' }
+          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.7/Lcode-Setup-0.1.7.exe' -OutFile $old -MaximumRetryCount 2
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '9348594932BE79ACE5719739C37C1F6B2E5A87D8E63092479B766A0D12D1991B') { throw '旧安装器摘要不匹配' }
           $process = Start-Process -FilePath $old -ArgumentList '/S',"/D=$dest" -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "旧版安装失败 $($process.ExitCode)" }
           $env:LCODE_TEST_EXE = Join-Path $dest 'Lcode.exe'
@@ -138,6 +146,7 @@ jobs:
       # `latest.yml` 必须一起上传：electron-updater 靠它发现新版本，
       # 缺了这个文件，已安装的用户永远收不到更新。
       - name: 上传到 GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           fail_on_unmatched_files: true
@@ -150,15 +159,15 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body: |
-            ## v0.1.7 · 插件服务组合与协作
+            ## v0.1.8 · 持续自动化与后台运行
 
-            - 在创造模式中用自然语言组合多个 SDK 2 插件。插件可声明提供和依赖的服务，独立升级与替换。
-            - 在「设置 → 插件」查看缺失依赖、版本冲突和最近调用。有多个兼容提供方时，可以选择并记住偏好。
-            - 发布助手示例可汇总当前 Git 变更与 Node 测试结果，生成 GitHub 或 GitLab 本地草稿。不会推送或发布。
-            - 项目操作逐项确认。调用链共享取消和权限限制，测试为空时任务卡不会误报通过。
-            - 检查更新只读取版本信息。下载和重启安装由你主动选择，普通退出不会安装。
+            - 在侧栏「自动化」为已信任的项目创建定时或事件任务。可汇总 Git 变更、提交后跑测试、调用 SDK 2 插件生成本地草稿。自然语言填表和后台调度均不调用模型。
+            - 可单次试运行、限制运行次数与时长、暂停或撤销授权。意外退出后，结果不明确的运行停止并等待人工核实。
+            - 可选关闭窗口后保留托盘、登录 Windows 时启动。默认关闭，完全退出后不再调度。
+            - 会话时间轴改为只读执行轨迹，可按轮次、时长、异常筛选，逐步查看模型回复、工具结果和上下文。
+            - 修复安装器浏览自定义目录时未补齐 Lcode 子目录的问题，更新确认使用应用主题。下载及安装仍由你主动选择。
 
-            [查看插件服务组合与试用指南](https://github.com/JIAh-h/Lcode/blob/v0.1.7/docs/36-插件平台与创造模式.md)
+            [查看自动化使用指南与运行限制](https://github.com/JIAh-h/Lcode/blob/v0.1.8/docs/37-本地自动化与后台运行.md)
 
             ## 安装
 

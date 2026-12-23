@@ -1,3 +1,5 @@
+export { createAutomation } from './automation.ts'
+export { Automation } from '@lcode/automation-local'
 /**
  * `@lcode/lcode-desktop` —— 桌面集束（**装配层**）。
  *

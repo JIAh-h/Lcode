@@ -1,6 +1,6 @@
 {
   "name": "@lcode/sandbox-linux",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Linux 沙箱（Landlock + seccomp）",
   "type": "module",
   "private": true,

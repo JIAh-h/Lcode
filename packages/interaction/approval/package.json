@@ -1,6 +1,6 @@
 {
   "name": "@lcode/approval",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Lcode 能力层接口：审批（一次性、fail-closed，不允许永久允许，ctx.approval）",
   "type": "module",
   "private": true,

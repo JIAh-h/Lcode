@@ -1,6 +1,7 @@
 import { readFile, mkdir, writeFile, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { normalizePath } from '@lcode/util'
 import type { ToolExecution } from '@lcode/tools'
@@ -136,6 +137,45 @@ export class StudioHost {
   close() { for (const g of this.active.values()) this.stop(g.manifest) }
   list() { return [...this.active.values()].map(({ manifest: m }) => ({ id: m.id, version: m.version, grants: m.contributes.studio!.grants, permissions: permissionsOf(m) })) }
   private graph() { return new ServiceGraph([...this.active.values()]) }
+  /** 仅固定此动作可达的服务图。无关插件的启停不会使授权失效。 */
+  automationPlan(ref: StudioRef, name: string) {
+    const g = this.get(ref)
+    const action = g.manifest.contributes.studio!.actions?.find(a => a.name === name)
+    if (!action) throw Error('未找到自动化动作')
+    const graph = this.graph()
+    const plugins: string[] = []
+    const digest = createHash('sha256')
+    const visit = (path: Guest[]) => {
+      const node = path.at(-1)!
+      const id = node.manifest.id + '@' + node.manifest.version
+      if (plugins.includes(id)) return
+      plugins.push(id)
+      // 桌面与 CLI 可能同时运行。另一进程改过配置或绑定时不能沿用旧的内存图。
+      const saved = JSON.parse(readFileSync(this.file(node.manifest), 'utf8')) as Data
+      if (JSON.stringify([saved.bindings ?? {}, saved.config]) !== JSON.stringify([node.data.bindings ?? {}, node.data.config]))
+        throw Error('服务配置已在其他进程中变化，请重新载入插件')
+      digest.update(JSON.stringify([node.manifest, node.source, node.data.bindings ?? {}, node.data.config]))
+      for (const dep of node.manifest.contributes.studio!.requires ?? []) {
+        const edge = graph.resolve(path, keyOf(dep))
+        if (edge) visit([...path, edge.provider])
+      }
+    }
+    visit([g])
+    const effects = action.mode === 'query' ? [] : [
+      ...(g.manifest.contributes.studio!.grants.includes('git') ? ['git'] : []),
+      ...(g.manifest.permissions.spawn?.allow ?? []),
+    ]
+    return { mode: action.mode, plugins, effects, fingerprint: digest.digest('hex') }
+  }
+
+  async automate(ref: StudioRef, name: string, input: string, fingerprint: string, io: StudioIO,
+    signal: AbortSignal, charge: (label: string) => void) {
+    const plan = this.automationPlan(ref, name)
+    if (plan.fingerprint !== fingerprint) throw Error('插件或服务绑定已变化')
+    const g = this.get(ref)
+    const ctx = { ...context(g, 'agent', []), input, storage: {} }
+    return this.run(g, ctx, name, io, AbortSignal.any([g.cancel.signal, signal]), plan.mode, undefined, charge)
+  }
   actions() {
     const graph = this.graph()
     return [...this.active.values()].flatMap(g => {
@@ -210,7 +250,8 @@ export class StudioHost {
     return this.run(g, ctx, name, io, AbortSignal.any([g.cancel.signal, signal]), mode, execution)
   }
 
-  private async run(g: Guest, ctx: StudioContext, name: string, io: StudioIO, signal: AbortSignal, mode?: 'query' | 'check', execution?: ToolExecution) {
+  private async run(g: Guest, ctx: StudioContext, name: string, io: StudioIO, signal: AbortSignal, mode?: 'query' | 'check', execution?: ToolExecution,
+    charge?: (label: string) => void) {
     signal.throwIfAborted()
     if (this.pending.has(g)) throw Error('已有操作正在运行')
     this.pending.add(g)
@@ -228,6 +269,10 @@ export class StudioHost {
         effect: StudioEffect | ServiceRequest): Promise<unknown> => {
         abort.throwIfAborted()
         if (++effects > limits.chainEffects) throw Error('服务链操作总数超限')
+        if (charge) {
+          if (!['git', 'check', 'service'].includes(effect.op)) throw Error('自动化禁止此操作 · ' + effect.op)
+          charge(effect.op === 'service' ? keyOf(effect) : effect.op)
+        }
         if (effect.op === 'service') {
           const binding = graph.resolve(path, keyOf(effect))
           if (!binding) return null

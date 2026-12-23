@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { UpdateAppearance } from './update-confirm.ts'
+import type { Panel, Request } from '@lcode/automation'
 
 /**
  * preload（文档 20 §7.1 硬性）：contextBridge 白名单 API。
@@ -225,6 +226,8 @@ const api = {
    * `state` 读当前状态；`onState` 订阅主进程推送的状态变化（下载进度等）。
    * 安装永远由用户点「重启并安装」触发——不静默重启。
    */
+  automation: (input: Request, appearance?: UpdateAppearance): Promise<Panel> =>
+    ipcRenderer.invoke('lcode:automation', input, appearance),
   update: {
     state: (): Promise<unknown> => ipcRenderer.invoke('lcode:update.state'),
     check: (): Promise<unknown> => ipcRenderer.invoke('lcode:update.check'),

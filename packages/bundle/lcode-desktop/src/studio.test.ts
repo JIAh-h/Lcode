@@ -9,6 +9,7 @@ import { createApprovalService } from '@lcode/approval'
 import { normalizePath } from '@lcode/util'
 import { createAgentRuntime, type AgentRuntime } from './agent-runtime.ts'
 import { studioEffect } from './studio-services.ts'
+import { createAutomation } from './automation.ts'
 import { verifyPluginInSandbox } from './plugin-verify.ts'
 
 const templates = fileURLToPath(new URL('../../../../apps/desktop/resources/skills/lcode-plugin-creator/templates/', import.meta.url))
@@ -80,6 +81,58 @@ describe('创造模式 SDK 2', () => {
     expect((await invoke('plugin_query', { ...ref, name: 'echo', input: 'run' })).ok).toBe(false)
     expect(shell).not.toHaveBeenCalled()
     await expect(draft('1.1.0', source, { sdk: 2, actions: [...actions, ...actions] })).rejects.toThrow()
+  })
+
+  it('自动化执行已授权的 SDK 2 组合，服务更换暂停旧规则，失败证据优先于插件文案', async () => {
+    const cwd = normalizePath(join(home, 'auto'))
+    await mkdir(cwd)
+    const init = await rt.ctx.get('shell').run(['git','init','-q'], {
+      cwd, sandboxPolicy: { mode:'danger-full-access', workspaceRoot:cwd },
+    })
+    expect(init).toMatchObject({ kind:'foreground', exitCode:0 })
+    rt.ctx.get('workspaceTrust').setTrusted(cwd,true)
+    await writeFile(join(cwd,'work.md'),'change')
+    const install = async (name:string) => {
+      const plugin = await rt.plugins.installLocal(join(templates,'studio-'+name))
+      await rt.plugins.activate(plugin)
+      return plugin
+    }
+    for (const name of ['git','project','github']) await install(name)
+    const {id,version} = await install('release')
+    const check = vi.spyOn(rt.ctx.get('shell'),'run').mockImplementation(async (_,opts)=>{
+      expect(opts?.sandboxPolicy).toEqual({mode:'workspace-write', workspaceRoot:cwd, allowNetwork:false})
+      opts!.unattended!.beforeSpawn()
+      return { kind:'foreground', exitCode:0, signal:null, timedOut:false, aborted:false, timeoutMs:30000,
+        sandbox:{ enforced:true }, stdout:'# tests 1\n# pass 1', stderr:'' }
+    })
+    let now = Date.now()
+    const auto = createAutomation(rt,()=>now)
+    const draft = {
+      name:'发布草稿',workspace:cwd,trigger:{kind:'interval' as const, minutes:10},
+      budget:{perDay:2,perMonth:5,timeoutSeconds:120,calls:8,days:2},
+      action:{kind:'plugin' as const,id,version,name:'draft',input:'今日变更'},
+    }
+    try {
+      auto.enable(draft,auto.preview(draft))
+      now+=600000
+      await auto.tick()
+      const first = auto.snapshot().runs[0]!
+      expect(first.status,first.detail).toBe('completed')
+      expect(first.detail).toContain('GitHub · 本地草稿')
+      expect(first.detail).toContain('work.md')
+      await install('gitlab')
+      await rt.plugins.studio.bind({id,version},'hosting.release/draft','demo.gitlab')
+      now+=600000
+      await auto.tick()
+      expect(auto.snapshot().rules[0]?.status).toBe('paused')
+      expect(check).toHaveBeenCalledTimes(1)
+      auto.enable(draft,auto.preview(draft),true)
+      check.mockResolvedValueOnce({kind:'foreground',exitCode:0,stdout:'# tests 0',stderr:'',signal:null,
+        timedOut:false,aborted:false,timeoutMs:30000,sandbox:{enforced:true}})
+      await auto.tick()
+      expect(auto.snapshot().runs[0]).toMatchObject({status:'failed',detail:expect.stringContaining('GitLab · 本地草稿')})
+      expect(allowAction).not.toHaveBeenCalled()
+    } finally { await auto.close(); check.mockRestore() }
   })
 
   it('独立安装的插件在真实 Git 工作区生成本地草稿，替换托管服务不改消费方', async () => {

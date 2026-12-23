@@ -546,11 +546,9 @@ std::wstring quote(const std::wstring& arg) {
   return out;
 }
 
-/**
- * 完全访问：不套 AppContainer/ACL，只保留 Job Object 做进程树回收。
- * 文件与网络边界由策略/审批决定，而不是 OS 沙箱。
- */
-int runWithJobOnly(const std::wstring& workspace, const wchar_t* environment, const std::vector<std::wstring>& target) {
+// 创建进程时一并加入 Job。先挂起再手动加入会在宿主恰好退出时遗留挂起进程。
+int runInJob(const std::wstring& workspace, const wchar_t* environment,
+             const std::vector<std::wstring>& target, SECURITY_CAPABILITIES* security) {
   HANDLE job = CreateJobObjectW(nullptr, nullptr);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
   limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -560,40 +558,50 @@ int runWithJobOnly(const std::wstring& workspace, const wchar_t* environment, co
     return 7;
   }
 
+  const DWORD count = security ? 2 : 1;
+  SIZE_T attributesBytes = 0;
+  InitializeProcThreadAttributeList(nullptr, count, 0, &attributesBytes);
+  std::vector<BYTE> attributeStorage(attributesBytes);
+  auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+  if (!InitializeProcThreadAttributeList(attributes, count, 0, &attributesBytes)) {
+    std::wcerr << L"无法初始化进程属性: " << lastError() << std::endl;
+    CloseHandle(job); return 8;
+  }
+  if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), nullptr, nullptr) ||
+      (security && !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                                              security, sizeof(*security), nullptr, nullptr))) {
+    std::wcerr << L"无法设置进程树或沙箱属性: " << lastError() << std::endl;
+    DeleteProcThreadAttributeList(attributes); CloseHandle(job); return 9;
+  }
+
   std::wstring commandLine;
   for (const auto& arg : target) {
     if (!commandLine.empty()) commandLine += L' ';
     commandLine += quote(arg);
   }
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.lpAttributeList = attributes;
   PROCESS_INFORMATION process{};
   const BOOL launched = CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE,
-                                       CREATE_SUSPENDED, const_cast<LPVOID>(static_cast<const void*>(environment)), workspace.c_str(), &startup, &process);
+                                       EXTENDED_STARTUPINFO_PRESENT,
+                                       const_cast<LPVOID>(static_cast<const void*>(environment)), workspace.c_str(), &startup.StartupInfo, &process);
   if (!launched) {
-    std::wcerr << L"无法启动目标程序: " << lastError() << std::endl;
-    CloseHandle(job);
-    return 10;
+    std::wcerr << L"无法在 Job Object 中启动目标程序: " << lastError() << std::endl;
+    DeleteProcThreadAttributeList(attributes); CloseHandle(job); return 10;
   }
-  if (!AssignProcessToJobObject(job, process.hProcess)) {
-    std::wcerr << L"无法把目标程序加入 Job Object: " << lastError() << std::endl;
-    TerminateProcess(process.hProcess, 1);
-    CloseHandle(process.hThread); CloseHandle(process.hProcess);
-    CloseHandle(job);
-    return 11;
-  }
-  ResumeThread(process.hThread);
   WaitForSingleObject(process.hProcess, INFINITE);
   DWORD exitCode = 1;
   GetExitCodeProcess(process.hProcess, &exitCode);
   CloseHandle(process.hThread);
   CloseHandle(process.hProcess);
-  CloseHandle(job);
+  DeleteProcThreadAttributeList(attributes);
+  CloseHandle(job); // KILL_ON_JOB_CLOSE 清理仍存活的子进程。
   return static_cast<int>(exitCode);
 }
 
 int runSandboxed(const std::wstring& workspace, bool allowNetwork, SandboxMode mode, const wchar_t* environment, const std::vector<std::wstring>& target) {
-  if (mode == SandboxMode::FullAccess) return runWithJobOnly(workspace, environment, target);
+  if (mode == SandboxMode::FullAccess) return runInJob(workspace, environment, target, nullptr);
   CapabilitySet networkCapabilities;
   std::wstring networkReason;
   if (allowNetwork && !addInternetClientCapability(&networkCapabilities, &networkReason)) {
@@ -612,67 +620,15 @@ int runSandboxed(const std::wstring& workspace, bool allowNetwork, SandboxMode m
     return 6;
   }
 
-  HANDLE job = CreateJobObjectW(nullptr, nullptr);
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (job == nullptr || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
-    std::wcerr << L"无法创建受控 Job Object: " << lastError() << std::endl;
-    if (job != nullptr) CloseHandle(job);
-    FreeSid(sid);
-    return 7;
-  }
-
-  SIZE_T attributesBytes = 0;
-  InitializeProcThreadAttributeList(nullptr, 1, 0, &attributesBytes);
-  std::vector<BYTE> attributeStorage(attributesBytes);
-  auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
-  if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributesBytes)) {
-    std::wcerr << L"无法初始化 AppContainer 属性: " << lastError() << std::endl;
-    CloseHandle(job); FreeSid(sid); return 8;
-  }
   SECURITY_CAPABILITIES security{};
   security.AppContainerSid = sid;
   if (allowNetwork) {
     security.Capabilities = networkCapabilities.attributes.data();
     security.CapabilityCount = static_cast<DWORD>(networkCapabilities.attributes.size());
   }
-  if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &security, sizeof(security), nullptr, nullptr)) {
-    std::wcerr << L"无法设置 AppContainer capability 属性: " << lastError() << std::endl;
-    DeleteProcThreadAttributeList(attributes); CloseHandle(job); FreeSid(sid); return 9;
-  }
-
-  std::wstring commandLine;
-  for (const auto& arg : target) {
-    if (!commandLine.empty()) commandLine += L' ';
-    commandLine += quote(arg);
-  }
-  STARTUPINFOEXW startup{};
-  startup.StartupInfo.cb = sizeof(startup);
-  startup.lpAttributeList = attributes;
-  PROCESS_INFORMATION process{};
-  const BOOL launched = CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE,
-                                       EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-                                       const_cast<LPVOID>(static_cast<const void*>(environment)), workspace.c_str(), &startup.StartupInfo, &process);
-  if (!launched) {
-    std::wcerr << L"无法在 AppContainer 中启动目标程序: " << lastError() << std::endl;
-    DeleteProcThreadAttributeList(attributes); CloseHandle(job); FreeSid(sid); return 10;
-  }
-  if (!AssignProcessToJobObject(job, process.hProcess)) {
-    std::wcerr << L"无法把目标程序加入 Job Object: " << lastError() << std::endl;
-    TerminateProcess(process.hProcess, 1);
-    CloseHandle(process.hThread); CloseHandle(process.hProcess);
-    DeleteProcThreadAttributeList(attributes); CloseHandle(job); FreeSid(sid); return 11;
-  }
-  ResumeThread(process.hThread);
-  WaitForSingleObject(process.hProcess, INFINITE);
-  DWORD exitCode = 1;
-  GetExitCodeProcess(process.hProcess, &exitCode);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  DeleteProcThreadAttributeList(attributes);
-  CloseHandle(job); // KILL_ON_JOB_CLOSE 清理仍存活的子进程。
+  const int result = runInJob(workspace, environment, target, &security);
   FreeSid(sid);
-  return static_cast<int>(exitCode);
+  return result;
 }
 
 void usage() { std::wcerr << L"Usage: lcode-sandbox-win32.exe --probe|--prepare|--revoke --workspace ROOT [--network deny|allow] [--mode read-only|workspace-write|full-access] | --run --workspace ROOT --network deny|allow --mode MODE -- COMMAND ... | --verify-job" << std::endl; }

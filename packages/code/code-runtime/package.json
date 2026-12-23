@@ -1,6 +1,6 @@
 {
   "name": "@lcode/code-runtime",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "模型代码执行的 provider seam，不包含工具或会话语义",
   "type": "module",
   "private": true,
