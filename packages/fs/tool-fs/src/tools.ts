@@ -82,6 +82,7 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
 
   const read: ToolDefinition = {
     name: 'read',
+    effect: 'read',
     description:
       '读取一个文件的内容，按行返回并带行号。用 offset/limit 读大文件的某一段。\n' +
       '返回的 totalLines 是整个文件的行数（不受窗口影响），truncated 表示有没有被窗口截断。\n' +
@@ -142,6 +143,7 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
 
   const write: ToolDefinition = {
     name: 'write',
+    effect: 'write',
     description:
       '写入一个文件（整体覆盖，文件不存在则创建）。要改文件的一小部分请用 edit —— ' +
       'write 会把文件内容整个替换掉。',
@@ -193,6 +195,7 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
 
   const edit: ToolDefinition = {
     name: 'edit',
+    effect: 'write',
     description:
       '把文件里的一段文字替换成另一段。old 必须在文件里**唯一出现**，否则会报错让你补充上下文' +
       '（这是刻意的：猜位置会改错地方）。要替换全部匹配就设 replaceAll。',
@@ -243,6 +246,7 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
 
   const glob: ToolDefinition = {
     name: 'glob',
+    effect: 'read',
     description:
       '指定 path 和 pattern="*" 时只列该目录的直接子项（含文件夹），不递归。递归搜索文件请用 **/* 或 **/*.ts。返回的 truncated 表示结果被截断了 —— ' +
       '为 true 时请收窄模式，否则你会以为看到了全部。',
@@ -284,6 +288,7 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
   const grep: ToolDefinition = {
     describeAction: searchIntent,
     name: 'grep',
+    effect: 'read',
     description:
       '在文件内容里搜正则，返回 path/line/column。\n' +
       '**适合**：已知确切标识符或字符串（`createContext`、`TODO:`）、查某符号的引用、确认某段文本是否存在。\n' +
@@ -343,6 +348,7 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
    */
   const remove: ToolDefinition = {
     name: 'delete',
+    effect: 'write',
     description:
       '删除一个文件或空目录（不递归）。用于清理你本轮自己创建的临时文件/探针脚本；' +
       '删目录前要先删空它。删除**不可撤销**，删之前确认路径——' +

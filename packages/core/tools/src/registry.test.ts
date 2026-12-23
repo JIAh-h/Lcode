@@ -180,3 +180,65 @@ describe('InMemoryToolRegistry', () => {
     await expect(unknown.execute(call('echo'), opts)).resolves.toMatchObject({ ok: false, error: { code: ERROR_CODES.ET_ERROR } })
   })
 })
+
+describe('单个工具与嵌套调用的执行边界', () => {
+  const request = (id: string) => ({ ...opts, scope: { sessionId: id, agentId: 'agent', turn: 1, step: 2 } })
+  it('相同调用标识按会话隔离，取消根调用中止后代并拒绝后续调度', async () => {
+    const registry = new InMemoryToolRegistry(createContext())
+    let ready!: () => void
+    const started = new Promise<void>(r => { ready = r })
+    let nested!: import('./execution.ts').ToolExecution
+    registry.register(tool({ effect: 'check', async execute(_, { execution }) {
+      return execution!.child('service', 'check', async child => child.child('fetch', 'read', async sub => {
+        nested = sub
+        ready()
+        return new Promise<never>(() => {})
+      }))
+    } }))
+    const pending = registry.execute(call('echo'), request('one'))
+    await started
+    expect(nested.identity).toMatchObject({ agentId: 'agent', sessionId: 'one', turn: 1, step: 2 })
+    expect(registry.status('other')).toEqual([])
+    expect(registry.status('one').map(x => x.parentCallId)).toEqual([undefined, 'c1', 'c1:1'])
+    expect((await registry.execute(call('echo'), request('one'))).error?.code).toBe(ERROR_CODES.EC_CONFLICT)
+    expect(registry.cancel('other', 'c1')).toBe(false)
+    expect(registry.cancel('one', 'c1')).toBe(true)
+    expect(registry.cancel('one', 'c1')).toBe(false)
+    expect(nested.signal.aborted).toBe(true)
+    const result = await pending
+    expect(result).toMatchObject({ error: { code: ERROR_CODES.ET_ABORTED }, meta: { retrySafe: false, uncertain: true } })
+    expect(registry.status('one')).toEqual([])
+    await expect(nested.child('late', 'read', async () => 0)).rejects.toThrow()
+    expect(JSON.stringify(result.meta)).not.toContain('{"value":"ok"}')
+  })
+
+  it('计时从获准执行开始，读操作无外部副作用，未派发的取消不运行工具', async () => {
+    const registry = new InMemoryToolRegistry(createContext())
+    registry.register(tool({ timeoutFor: () => 5, effect: 'read', execute: () => new Promise<never>(() => {}) }))
+    expect(await registry.execute(call('echo'), opts)).toMatchObject({
+      error: { code: ERROR_CODES.ET_TIMEOUT }, meta: { retrySafe: true, uncertain: false, execution: [{ phase: 'timeout' }] },
+    })
+    expect((await registry.execute(call('echo'), { signal: AbortSignal.abort() })).error?.code)
+      .toBe(ERROR_CODES.ET_ABORTED_BEFORE_DISPATCH)
+  })
+
+  it('权限只能收窄，子调用失败、数量上限和结束后调用都有明确结果', async () => {
+    const registry = new InMemoryToolRegistry(createContext())
+    let root!: import('./execution.ts').ToolExecution
+    registry.register(tool({ async execute(_, { execution }) {
+      root = execution!
+      await root.child('read', 'read', async read => {
+        await expect(read.child('write', 'write', async () => true)).rejects.toMatchObject({ code: ERROR_CODES.ET_DENIED })
+        return true
+      })
+      await expect(root.child('fail', 'write', async () => { throw Error('error') })).rejects.toThrow('error')
+      for (let i = 3; i < 128; i++) await root.child('read', 'read', async () => true)
+      await expect(root.child('overflow', 'read', async () => true)).rejects.toThrow('数量')
+      return true
+    } }))
+    const result = await registry.execute(call('echo'), opts)
+    expect(result.ok).toBe(true)
+    expect(result.meta).toMatchObject({ execution: expect.arrayContaining([expect.objectContaining({ phase: 'failed' })]) })
+    await expect(root.child('late', 'read', async () => 0)).rejects.toThrow()
+  })
+})

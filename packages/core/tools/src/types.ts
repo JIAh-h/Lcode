@@ -49,6 +49,8 @@ export interface ToolDefinition<TIn = JsonValue, TOut = JsonValue> {
   readonly presentationMeta?: (args: TIn, value: JsonValue) => JsonValue
   /** 超时预算（毫秒）；超时 → ET-TIMEOUT */
   readonly timeoutMs?: number
+  timeoutFor?(args: TIn): number
+  readonly effect?: import('./execution.ts').ToolEffect
   /**
    * **申报这次调用的动作意图**（审批与权限判定的输入，12 §5.4 / §9.3）。
    *
@@ -88,6 +90,7 @@ export interface ToolActionIntent {
 }
 
 export interface ExecuteOpts {
+  readonly execution?: import('./execution.ts').ToolExecution
   readonly signal: AbortSignal
   readonly scope?: unknown
 }

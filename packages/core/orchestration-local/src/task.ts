@@ -220,6 +220,11 @@ export function createTaskPolicy(
       beforeTool(call) {
         const reason = overBudget()
         if (reason) return reason
+        // 同一任务中，取消或超时的外部操作可能已经生效。续跑也要从原始日志恢复这条约束。
+        if (denyWrite(call) && taskHistory(withoutRewoundTurns(session.events()), spec.originTurn).some(event =>
+          event.type === 'tool/result' && (event.data.meta as { uncertain?: boolean } | undefined)?.uncertain === true)) {
+          return '上次操作的副作用尚未核实，本任务只能只读检查。请核实后另行明确发起操作。'
+        }
         if (root && spec.protectedPaths?.length && ['write', 'edit', 'delete'].includes(call.name)) {
           const args = parseRecord(call.arguments)
           if (typeof args.path === 'string') {

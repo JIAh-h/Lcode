@@ -14,3 +14,4 @@ export type {
 export { sandboxPolicyOf, withSandboxPolicy, webNetworkPolicyOf, withWebNetworkPolicy } from './types.ts'
 export type { ToolRegistry } from './registry.ts'
 export { InMemoryToolRegistry } from './registry.ts'
+export type { ToolExecution, ToolEffect, ToolStatus } from './execution.ts'

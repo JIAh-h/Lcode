@@ -139,7 +139,7 @@ describe('显式任务的执行边界', () => {
       session.append({ type: 'tool/call', data: { turn, step: 1, callId: 'c', name: 'plugin_call', arguments: '{}' } })
       session.append({ type: 'tool/result', data: {
         turn, step: 1, message: { role: 'user', toolCallId: 'c', content: '我已通过', isError: false },
-        meta: { pluginChecks: [{ root, command: 'node --test', exitCode }] },
+        meta: { pluginChecks: [{ root, command: 'node --test', exitCode, report: { empty: false, files: [] } }] },
       } })
       expect(await policy!.requestNextStep(1)).toBe(false)
       expect(progress()?.status).toBe(exitCode ? 'failed' : 'passed')
@@ -773,4 +773,19 @@ describe('自主任务交付', () => {
   it.each(['/budget 60 100 1 0 0', '/repair 4', '/repair 0', '/budget 0 10', '/budget 60 100 -1 0 0', '/budget 60 10 20'])('拒绝错误参数 %s', line => {
     expect(() => parseTask('/task 修改\n' + line)).toThrow()
   })
+})
+
+it('结果未知时普通继续不能自动重复外部操作，仍可读取并由用户另行发起', async () => {
+  const execute = { name: 'shell', callId: 'c', arguments: '{"command":"publish"}' }
+  const p = await start('/task 发布')
+  session.append({ type: 'tool/call', data: { turn, step: 1, ...execute } })
+  session.append({ type: 'tool/result', data: { turn, step: 1, meta: { uncertain: true },
+    message: { role: 'user', toolCallId: 'c', content: 'timeout', isError: true } } })
+  expect(p!.beforeTool!(execute)).toContain('副作用')
+  end('cancelled')
+  const next = await start('继续')
+  expect(next!.beforeTool!(execute)).toContain('副作用')
+  expect(next!.beforeTool!({ ...execute, name: 'read' })).toBeUndefined()
+  end()
+  expect((await start('/task 重新发布'))!.beforeTool!(execute)).toBeUndefined()
 })

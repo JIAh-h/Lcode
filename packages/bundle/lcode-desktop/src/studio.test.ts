@@ -97,10 +97,16 @@ describe('创造模式 SDK 2', () => {
     expect((await run()).ok).toBe(false)
     expect(shell).not.toHaveBeenCalled()
     const result = await run()
-    expect(result.meta).toMatchObject({ pluginChecks: [{ command: 'node --test', exitCode: 1, root: home }] })
+    expect(result.meta).toMatchObject({ pluginChecks: [{ command: 'node --test', exitCode: 1, root: home, report: { empty: false } }],
+      execution: expect.arrayContaining([expect.objectContaining({ effect: 'check', phase: 'completed' })]) })
+    shell.mockResolvedValueOnce({
+      kind: 'foreground', exitCode: 0, stdout: '# tests 0', stderr: '', aborted: false, timedOut: false,
+      signal: null, timeoutMs: 90000, sandbox: { enforced: true },
+    })
+    expect((await run()).meta).toMatchObject({ pluginChecks: [{ report: { empty: true } }] })
     await rt.ctx.get('permissionPresets').set('只读')
     expect((await run()).ok).toBe(false)
-    expect(shell).toHaveBeenCalledOnce()
+    expect(shell).toHaveBeenCalledTimes(2)
   })
 
   it.each(['wallpaper', 'checks', 'usage'])('独立临时安装与行为验证 %s', async name => {

@@ -14,10 +14,10 @@ function* action({ config }, name) {
   const reports = []
   for (const command of commands) {
     const r = yield { op: 'check', value: command }
-    const summary = command + (r.exitCode === 0 ? ' 通过' : ' 失败，退出码 ' + r.exitCode)
+    const summary = command + (r.exitCode === 0 ? (r.empty ? ' 没有有效测试，待验证' : ' 通过') : ' 失败，退出码 ' + r.exitCode)
     yield { op: 'save', value: { last: summary } }
     reports.push(summary + (r.exitCode === 0 ? '' : '\n' + (r.stderr + '\n' + r.stdout).trim().slice(-2400)))
-    if (r.exitCode !== 0) break
+    if (r.exitCode !== 0 || r.empty) break
   }
   return reports.join('\n')
 }

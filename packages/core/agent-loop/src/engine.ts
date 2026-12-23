@@ -733,7 +733,7 @@ export class TurnEngine {
           } : await this.executeTool(call, stepSignal, {
             sessionId: this.inner.sessionId,
             agentId: this.inner.id,
-            turnStartedAt,
+            turnStartedAt, turn, step,
           });
           // 「立即引导」打断本步：被中止的工具结果标记“用户打断”（整轮取消不走这里）
           const interruptedNow = stepAbort.signal.aborted && !signal.aborted;
@@ -1112,7 +1112,7 @@ export class TurnEngine {
   private async executeTool(
     call: ToolCall,
     signal: AbortSignal,
-    scope: { readonly sessionId: string; readonly agentId: string; readonly turnStartedAt?: number },
+    scope: { readonly sessionId: string; readonly agentId: string; readonly turnStartedAt?: number; readonly turn: number; readonly step: number },
   ): Promise<ToolResult> {
     const tools: ToolRegistry = this.deps.ctx.get("tools");
     try {

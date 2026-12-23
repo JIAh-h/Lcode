@@ -5,6 +5,7 @@ import { normalizePath } from '@lcode/util'
 import { buildRequestBody } from '@lcode/agent-loop'
 import { shellArgvFor } from '@lcode/tool-shell'
 import { listSessionFiles, loadLog } from '@lcode/session-persistence-jsonl'
+import { checkReport } from '@lcode/orchestration-local'
 import type { SessionEvent } from '@lcode/session'
 import type { StudioEffect, UsageRow } from '@lcode/plugin-host'
 import type { AgentRuntime } from './agent-runtime.ts'
@@ -93,18 +94,18 @@ export function registerStudioTools(rt: StudioRuntime, host: StudioHost, home: s
       }
       const usage = host.list().find(p => p.id === id && p.version === version)?.grants.includes('usage')
       await ask('运行插件并将结果交给模型' + (usage ? '，包含本机今日各模型用量汇总' : '') + (input ? '\n输入：' + input : ''), signal)
-      const checks: { command: string; exitCode: number; root: string }[] = []
+      const checks: { command: string; exitCode: number; root: string; report: ReturnType<typeof checkReport> }[] = []
       const text = await host.invoke({ id, version }, mode, name, input, usage ? dailyUsage(home) : [], async (effect, abort) => {
         assertAllowed()
         if (effect.op !== 'check' && effect.op !== 'read') throw Error('不支持的项目操作')
-        const result = await studioEffect(rt, sessionId, effect, abort, {
-          approve: async (op, target) => { await ask(op + ' · ' + target, abort); return true },
+        const run = (signal: AbortSignal) => studioEffect(rt, sessionId, effect, signal, {
+          approve: async (op, target) => { await ask(op + ' · ' + target, signal); return true },
           notify: () => { throw Error('不支持通知') },
-        })
+        }, check => checks.push(check))
+        const result = request.execution
+          ? await request.execution.child(id + '/' + effect.op, effect.op, child => run(AbortSignal.any([child.signal, abort])))
+          : await run(abort)
         assertAllowed()
-        if (effect.op === 'check' && root && typeof result === 'object' && 'exitCode' in result && typeof result.exitCode === 'number') {
-          checks.push({ command: effect.value, exitCode: result.exitCode, root })
-        }
         return result
       }, signal)
       return { text, checks }
@@ -116,7 +117,8 @@ export function registerStudioTools(rt: StudioRuntime, host: StudioHost, home: s
 
 /** 桌面按钮和对话动作复用逐项授权与真实执行。 */
 export async function studioEffect(rt: StudioRuntime, sessionId: string, effect: Exclude<StudioEffect, { op: 'save' }>,
-  signal: AbortSignal, ui: StudioApproval) {
+  signal: AbortSignal, ui: StudioApproval,
+  record?: (check: { root: string; command: string; exitCode: number; report: ReturnType<typeof checkReport> }) => void) {
   const { op, value } = effect
   const ctx = rt.ctx
   const ask = async (target: string) => {
@@ -184,5 +186,8 @@ export async function studioEffect(rt: StudioRuntime, sessionId: string, effect:
     sandboxPolicy: { mode: preset === '完全访问' ? 'danger-full-access' : 'workspace-write', workspaceRoot: root },
   })
   if (result.kind !== 'foreground' || result.aborted || result.timedOut || result.signal) throw Error('检查未正常结束')
-  return { exitCode: result.exitCode, stdout: result.stdout.slice(-12000), stderr: result.stderr.slice(-12000) }
+  if (typeof result.exitCode !== 'number') throw Error('检查缺少退出码')
+  const report = checkReport(value, result.exitCode, result.stdout, result.stderr)
+  record?.({ root, command: value, exitCode: result.exitCode, report })
+  return { exitCode: result.exitCode, empty: report.empty, stdout: result.stdout.slice(-12000), stderr: result.stderr.slice(-12000) }
 }

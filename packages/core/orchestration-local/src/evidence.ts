@@ -4,11 +4,28 @@ import { expandHomePath, normalizePath } from '@lcode/util'
 import type { SessionEvent } from '@lcode/session'
 import { isTaskCheckCommand } from '@lcode/session'
 
+/** 在宿主提取检查摘要。避免把项目脚本的完整输出写入插件元数据。 */
+export function checkReport(command: string, exitCode: number, stdout: unknown, stderr: unknown) {
+  const output = typeof stdout === 'string' ? stripVTControlCharacters(stdout) : ''
+  const errors = typeof stderr === 'string' ? stripVTControlCharacters(stderr) : ''
+  const npmMissing = command === 'npm test' && !output.trim() && (
+    (exitCode === 127 && /\bnpm: (?:command )?not found\b/.test(errors)) ||
+    (exitCode === 1 && /^'npm' (?:is not recognized|不是内部|\uFFFD)/.test(errors)))
+  const empty = isTaskCheckCommand(command) && /^(?:# (?:tests|pass) 0|ℹ (?:tests|pass) 0|No test files found\b.*|[ \t]*Tests\s+(?:no tests|[1-9]\d* skipped \(\d+\)))\s*$/m.test(output + '\n' + errors)
+  const files = new Set<string>()
+  if (/^(?:pnpm|npm|yarn) test(?: |$)/.test(command)) {
+    for (const match of output.matchAll(/^[ \t]*[✓√]\s+(\S+)\s+\([1-9]\d* tests?\)/gm)) {
+      files.add(normalizePath(match[1]!))
+    }
+  }
+  return { empty, npmMissing, files: [...files] }
+}
+
 /** 只认宿主配对后的工具元数据，插件返回的文本不参与取证。 */
 export function pluginChecks(meta: unknown, root?: string) {
   const items = (meta as { pluginChecks?: unknown } | undefined)?.pluginChecks
   if (!root || !Array.isArray(items)) return []
-  return items.filter((item): item is { command: string; exitCode: number } =>
+  return items.filter((item): item is { command: string; exitCode: number; report?: ReturnType<typeof checkReport> } =>
     item?.root === root && isTaskCheckCommand(item.command) && Number.isInteger(item.exitCode))
 }
 
@@ -36,6 +53,21 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
   let directTestAfterMissingNpm = false
   let toolCalls = 0
   let failedToolCalls = 0
+  function record(command: string, code: number, report?: ReturnType<typeof checkReport>, interrupted = false) {
+    const ok = code === 0 && !interrupted
+    suites.delete(command)
+    if (command === 'npm test') npmMissing = !interrupted && report?.npmMissing === true
+    if (command === 'node --test') directTestAfterMissingNpm = npmMissing
+    // 老版插件只记退出码，无法排除空报告。保留失败证据，成功需要重新验证。
+    commands.set(command, !ok ? 'failed' : report?.empty === false ? 'passed' : 'unverified')
+    if (!ok) {
+      failedToolCalls++
+      if (!interrupted && isTaskCheckCommand(command)) failures.add(command)
+    } else if (report?.empty === false) {
+      failures.delete(command)
+      if (Array.isArray(report.files) && report.files.length) suites.set(command, new Set(report.files))
+    }
+  }
   let input: number | undefined
   let output: number | undefined
   for (const event of events) {
@@ -82,9 +114,7 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
         const verified = pluginChecks(event.data.meta, root)
         if (!verified.length) unsafeRetry = true
         for (const item of verified) {
-          if (item.command === 'npm test') npmMissing = false
-          commands.set(item.command, item.exitCode === 0 ? 'passed' : 'failed')
-          if (item.exitCode !== 0) failedToolCalls++
+          record(item.command, item.exitCode, item.report)
         }
       }
       if (name === 'shell' && typeof args.command === 'string') {
@@ -95,28 +125,8 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
         if (failed) commands.set(args.command, 'failed')
         else if (result.kind === 'foreground' && typeof result.exitCode === 'number' && atRoot) {
           const interrupted = result.signal || result.timedOut || result.aborted
-          const ok = result.exitCode === 0 && !interrupted
           if (result.signal || result.timedOut || result.aborted) unsafeRetry = true
-          const output = typeof result.stdout === 'string' ? stripVTControlCharacters(result.stdout) : ''
-          if (args.command === 'npm test' && !interrupted && !output.trim() && typeof result.stderr === 'string') {
-            npmMissing = (result.exitCode === 127 && /\bnpm: (?:command )?not found\b/.test(result.stderr)) ||
-              (result.exitCode === 1 && /^'npm' (?:is not recognized|不是内部|\uFFFD)/.test(result.stderr))
-          }
-          if (args.command === 'node --test') directTestAfterMissingNpm = npmMissing
-          const empty = ok && isTaskCheckCommand(args.command) &&
-            /^(?:# (?:tests|pass) 0|ℹ (?:tests|pass) 0|No test files found\b.*|[ \t]*Tests\s+(?:no tests|[1-9]\d* skipped \(\d+\)))\s*$/m.test(output)
-          commands.set(args.command, empty ? 'unverified' : ok ? 'passed' : 'failed')
-          if (!ok && !interrupted && isTaskCheckCommand(args.command)) failures.add(args.command)
-          if (ok) failures.delete(args.command)
-          // 只保留当前有效的前台测试报告中的文件名。文件归属由工作区清单独立核对。
-          if (ok && typeof result.stdout === 'string' && /^(?:pnpm|npm|yarn) test(?: |$)/.test(args.command)) {
-            const files = new Set<string>()
-            for (const match of output.matchAll(/^[ \t]*[✓√]\s+(\S+)\s+\([1-9]\d* tests?\)/gm)) {
-              files.add(normalizePath(match[1]!))
-            }
-            suites.set(args.command, files)
-          }
-          if (!ok) failedToolCalls++
+          record(args.command, result.exitCode, checkReport(args.command, result.exitCode, result.stdout, result.stderr), !!interrupted)
         } else unsafeRetry = true
       }
       if (failed) {

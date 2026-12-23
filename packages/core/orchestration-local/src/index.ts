@@ -3,6 +3,7 @@ import type { AgentLoopRuntime } from '@lcode/agent-loop'
 import type { RuntimeSessionsService } from '@lcode/session-api'
 import { captureBaseline, checksFor, verifyChecks } from './acceptance.ts'
 import { collectArtifacts } from './evidence.ts'
+export { checkReport } from './evidence.ts'
 export { createTaskPolicy, taskPrompt } from './task.ts'
 import { asAgentId, asSessionId } from '@lcode/util'
 import {

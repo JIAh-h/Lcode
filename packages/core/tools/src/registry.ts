@@ -1,3 +1,4 @@
+import { ToolExecutions, type ToolStatus } from './execution.ts'
 import { Context } from '@lcode/context'
 import type { Disposer, JsonValue } from '@lcode/util'
 import type { CardType } from '@lcode/session'
@@ -18,12 +19,17 @@ export interface ToolRegistry {
   restrict(ids: readonly string[]): Disposer
   /** 注册守卫：类型上只有 deny 与"弃权"，没有 allow */
   guard(guard: ToolGuard): Disposer
+  status(sessionId: string): readonly ToolStatus[]
+  cancel(sessionId: string, callId: string): boolean
   /** 执行（唯一入口；调用方不得绕过） */
   execute(call: ToolCall, opts: { readonly signal: AbortSignal; readonly scope?: unknown }): Promise<ToolResult>
 }
 
 /** 内存实现 */
 export class InMemoryToolRegistry implements ToolRegistry {
+  private readonly executions = new ToolExecutions()
+  status(sessionId: string) { return this.executions.status(sessionId) }
+  cancel(sessionId: string, callId: string) { return this.executions.cancel(sessionId, callId) }
   private tools = new Map<string, ToolDefinition<unknown, unknown>>()
   private guards: ToolGuard[] = []
   /** 收窄堆栈：每个 restrict 产生一层过滤 */
@@ -94,48 +100,65 @@ export class InMemoryToolRegistry implements ToolRegistry {
       return this.fail(call, ERROR_CODES.ET_INVALID_ARGS, invalid)
     }
 
-    /*
-     * 3. 审批接缝（`tools/pre-execute` waterfall）。
-     *
-     * **必须在参数解析之后**：策略层要看的 `intent` 是从解析后的值算出来的，
-     * 拿原始 JSON 串去判定会退化成"策略自己解析参数"——那正是我们要避免的。
-     *
-     * 顺序纪律（12 §6.4 / 14 §3.5）：审批在**守卫之前**。先问人、后过红线；
-     * 反过来会让"用户批准了"变成绕过守卫的通行证。
-     */
-    const intent = tool.describeAction === undefined ? undefined : tool.describeAction(parsed)
-    const pre: { call: ToolCall; intent?: ToolActionIntent; scope?: unknown; signal: AbortSignal; deny?: string } = {
-      call,
-      signal: opts.signal,
-      ...(intent === undefined ? {} : { intent }),
-      ...(opts.scope === undefined ? {} : { scope: opts.scope }),
-    }
-    await this.ctx.waterfall<'tools/pre-execute', typeof pre, typeof pre>('tools/pre-execute', pre, undefined, async () => pre)
-    if (pre.deny !== undefined) {
-      return this.fail(call, ERROR_CODES.ET_DENIED, pre.deny)
-    }
-    /*
-     * 策略钩子会在 pre-execute 阶段把沙箱档位等执行上下文写进 `pre.scope`；
-     * 必须把它交给工具体，否则工具拿不到预设档位（曾经导致 shell/terminal
-     * 永远按自己硬编码的 workspace-write 运行）。
-     */
-    const effectiveOpts = pre.scope === opts.scope ? opts : { ...opts, scope: pre.scope }
-
-    // 4. 守卫链（T2：只有 deny / abstain；任一 deny 即拦截）
-    for (const guard of this.guards) {
-      if (!guard) continue
-      const verdict = await guard(call, { scope: pre.scope })
-      if (verdict === 'deny') {
-        return this.fail(call, ERROR_CODES.ET_DENIED, 'denied by guard')
-      }
-    }
-
-    // 5. 执行
+    const { sessionId = '', agentId, turn, step } = (opts.scope ?? {}) as Partial<ToolStatus>
+    const trace: ToolStatus[] = []
+    const row: ToolStatus = { sessionId,
+      ...(typeof agentId === 'string' ? { agentId } : {}),
+      ...(typeof turn === 'number' ? { turn } : {}),
+      ...(typeof step === 'number' ? { step } : {}),
+      callId: call.callId, rootCallId: call.callId,
+      name: call.name, effect: tool.effect ?? 'external', phase: 'pending' }
     let value: unknown
+    let dispatched = false
     try {
-      value = await tool.execute({ ...call, parsed }, effectiveOpts)
+      value = await this.executions.run(row, opts.signal, trace, async (execution, start) => {
+        /*
+         * 3. 审批接缝（`tools/pre-execute` waterfall）。
+         *
+         * **必须在参数解析之后**：策略层要看的 `intent` 是从解析后的值算出来的，
+         * 拿原始 JSON 串去判定会退化成"策略自己解析参数"——那正是我们要避免的。
+         *
+         * 顺序纪律（12 §6.4 / 14 §3.5）：审批在**守卫之前**。先问人、后过红线；
+         * 反过来会让"用户批准了"变成绕过守卫的通行证。
+         */
+        const intent = tool.describeAction === undefined ? undefined : tool.describeAction(parsed)
+        const pre: { call: ToolCall; intent?: ToolActionIntent; scope?: unknown; signal: AbortSignal; deny?: string } = {
+          call,
+          signal: execution.signal,
+          ...(intent === undefined ? {} : { intent }),
+          ...(opts.scope === undefined ? {} : { scope: opts.scope }),
+        }
+        await this.ctx.waterfall<'tools/pre-execute', typeof pre, typeof pre>('tools/pre-execute', pre, undefined, async () => pre)
+        execution.signal.throwIfAborted()
+        if (pre.deny !== undefined) {
+          throw Object.assign(new Error(pre.deny), { code: ERROR_CODES.ET_DENIED })
+        }
+        /*
+         * 策略钩子会在 pre-execute 阶段把沙箱档位等执行上下文写进 `pre.scope`；
+         * 必须把它交给工具体，否则工具拿不到预设档位（曾经导致 shell/terminal
+         * 永远按自己硬编码的 workspace-write 运行）。
+         */
+
+        // 4. 守卫链（T2：只有 deny / abstain；任一 deny 即拦截）
+        for (const guard of this.guards) {
+          if (!guard) continue
+          const verdict = await guard(call, { scope: pre.scope })
+          if (verdict === 'deny') {
+            throw Object.assign(new Error('denied by guard'), { code: ERROR_CODES.ET_DENIED })
+          }
+        }
+        start(tool.timeoutFor?.(parsed) ?? tool.timeoutMs)
+        dispatched = true
+        return tool.execute({ ...call, parsed }, { signal: execution.signal, scope: pre.scope, execution })
+      })
     } catch (err) {
-      return this.fail(call, toCode(err), err instanceof Error ? err.message : String(err))
+      const detail = err instanceof Error ? err.message : String(err)
+      const code = !dispatched && row.phase === 'cancelled' ? ERROR_CODES.ET_DENIED : toCode(err)
+      if (!dispatched && row.phase === 'failed' && code !== ERROR_CODES.ET_DENIED) throw err
+      const uncertain = dispatched && row.effect !== 'read' && (code === ERROR_CODES.ET_TIMEOUT || code === ERROR_CODES.ET_ABORTED)
+      const failure = this.fail(call, code, detail)
+      return { ...failure, meta: { diagnostic: uncertain ? detail + '。先核实副作用，禁止自动重试。' : detail,
+        execution: trace, retrySafe: row.effect === 'read', uncertain } }
     }
 
     // 6. 规范值校验（T3 / C5：必须无损 JSON）
@@ -150,7 +173,7 @@ export class InMemoryToolRegistry implements ToolRegistry {
       name: call.name,
       ok: true,
       value,
-      ...(meta === undefined ? {} : { meta }),
+      ...(trace.length > 1 ? { meta: { ...(meta as object), execution: trace } } : meta === undefined ? {} : { meta }),
     }
     await this.ctx.emit('tools/execute', { call, result })
     await this.ctx.emit('tools/post-execute', { call, result })

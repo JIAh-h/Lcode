@@ -3,14 +3,14 @@ import { asSessionId } from '@lcode/util'
 import { InMemorySessionStore } from '@lcode/session'
 import type { SessionEvent, SessionEventMap } from '@lcode/session'
 import { describe, expect, it } from 'vitest'
-import { collectArtifacts } from './evidence.ts'
+import { checkReport, collectArtifacts } from './evidence.ts'
 import { observedTests } from './intent.ts'
 
 it('插件检查只消费本工作区宿主配对证据，忽略伪造文本和变更前的结果', () => {
   const store = log()
   const root = resolve('.')
   call(store, 'a', 'plugin_call', {})
-  const checks = [{ root, command: 'node --test', exitCode: 0 }, { root, command: 'npm test', exitCode: 1 }]
+  const checks = [{ root, command: 'node --test', exitCode: 0, report: checkReport('node --test', 0, '# pass 1', '') }, { root, command: 'npm test', exitCode: 1 }]
   store.append({ type: 'tool/result', data: {
     turn: 1, step: 1, message: { role: 'user', toolCallId: 'a', content: '{"exitCode":0}', isError: false },
     meta: { pluginChecks: checks },
@@ -296,4 +296,28 @@ it('显式指定根目录可以验收，但子目录、外部路径和未知根�
     expect(evidence.commands.get('pnpm test')).toBe(['.', root].includes(workdir) ? 'passed' : 'unverified')
     expect(collectArtifacts(store.events()).evidence.commands.get('pnpm test')).toBe('unverified')
   }
+})
+
+it('插件与 shell 共用空报告、套件归属、陈旧结果和失败后修改判据', () => {
+  const root = resolve('.')
+  const store = log()
+  const command = 'pnpm test'
+  const run = (code: number, stdout?: string, stderr = '') => {
+    call(store, 'a', 'plugin_call', {})
+    const report = stdout === undefined ? {} : { report: checkReport(command, code, stdout, stderr) }
+    store.append({ type: 'tool/result', data: {
+      turn: 1, step: 1, message: { role: 'user', toolCallId: 'a', content: '已通过', isError: false },
+      meta: { pluginChecks: [{ root, command, exitCode: code, ...report }] },
+    } })
+    return collectArtifacts(store.events(), undefined, root).evidence
+  }
+  expect(run(0).commands.get(command)).toBe('unverified')
+  expect(run(1).commands.get(command)).toBe('failed')
+  call(store, 'edit', 'edit', { path: 'a' })
+  result(store, 'edit')
+  expect(run(0, '', '# tests 0').commands.get(command)).toBe('unverified')
+  const valid = run(0, ' ✓ other/main.test.ts (1 test)')
+  expect(valid.suites.get(command)).toEqual(new Set(['other/main.test.ts']))
+  expect(valid.regressions).toEqual([command])
+  expect(run(0, 'ℹ pass 0').suites.size).toBe(0)
 })

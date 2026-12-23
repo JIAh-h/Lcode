@@ -63,6 +63,7 @@ export function createShellTool(deps: ToolShellDeps): ToolDefinition {
         ...result,
       }
     },
+    timeoutFor: args => ((args as { timeoutMs?: number }).timeoutMs ?? defaultTimeoutMs) + 5_000,
     timeoutMs: defaultTimeoutMs + 5_000, // 比命令自己的预算略宽，让命令先超时（它给的诊断更好）
     inputSchema: {
       type: 'object',
