@@ -4,9 +4,9 @@ import type { SessionEvent, SessionEventMap, TaskReview, TaskSpec, TodoItem, Wor
 import { relative, resolve } from 'node:path'
 import { expandHomePath, normalizePath } from '@lcode/util'
 import { captureBaseline, checksFor, outside, verifyChecks } from './acceptance.ts'
-import { automaticSpec, intent, observedTests, testOnly, isTestCall } from './intent.ts'
+import { automaticSpec, intent, observedTests, testOnly, isTestCall, isUiCheck } from './intent.ts'
 import { budgetReason, discoverChecks, lastTaskLog, modulePlan, parseBudget, taskHistory, taskUsage } from './planning.ts'
-import { collectArtifacts, parseRecord } from './evidence.ts'
+import { changesUi, collectArtifacts, parseRecord } from './evidence.ts'
 
 type Start = SessionEventMap['task/started']
 type Prepare = NonNullable<AgentLoopDeps['prepareTurn']>
@@ -236,7 +236,7 @@ export function createTaskPolicy(
             }
           }
         }
-        if (deferred && ['edit', 'write', 'delete', 'todo_write'].includes(call.name) &&
+        if (deferred && ['edit', 'write', 'delete', 'todo_write', 'ui_test'].includes(call.name) &&
             !session.events({ from: at }).some(e => e.type === 'task/started')) {
           session.append({ type: 'task/started', data: spec })
         }
@@ -303,12 +303,45 @@ export function createTaskPolicy(
           if (pending.length) warnings.push('暂停期间的文件变化尚未核对：' + pending.join('、'))
         }
         const reasons = results.flatMap((r, i) => r.reasons.map(reason => reason.replace(/^第 1 项/, '第 ' + (i + 1) + ' 项')))
-        if (!checks.length) reasons.push('未指定可自动验证的条件')
-        let status: TaskReview['status'] = results.some(r => r.status === 'failed') ? 'failed' : reasons.length ? 'unverified' : 'passed'
+        const uiChecks = evidence.screens.map(p => ({
+          target: p.target + (p.mobile ? ' · 窄屏' : ''), status: p.status,
+          assertions: p.entries.filter(e => e.op === 'assert').map(e => e.target),
+        }))
+        const uiOnly = isUiCheck(spec.goal)
+        const needUi = uiOnly || evidence.uiAttempted || /ui_test|(?:使用|用|打开)(?:浏览器|桌面应用).{0,32}(?:验证|验收|测试|检查)|(?:验证|测试|验收)(?:页面|网页|界面|桌面应用)/i.test(spec.goal)
+        const uiPassed = uiChecks.some(p => p.status === 'passed')
+        const uiFailed = uiChecks.some(p => p.status === 'failed')
+        if (uiFailed) reasons.push('实际界面未达到预期')
+        if (needUi && !uiPassed && !uiFailed) reasons.push('缺少当前版本的界面断言，请操作后重新验证')
+        if (uiPassed) {
+          const passed = evidence.screens.filter(p => p.status === 'passed')
+          const expected = [...spec.goal.matchAll(/(?:出现|显示|看到|可见)\s*[「“"]([^」”"\n]+)[」”"]/g)].map(m => m[1]!)
+          const targets = spec.goal.match(/https?:\/\/[\w.:-]+(?:\/[\w./%-]*)?|[\w./\\-]+\.exe\b/gi) ?? []
+          const narrow = /手机|移动端|窄屏/.test(spec.goal)
+          const wide = /桌面视口|桌面端|宽屏/.test(spec.goal)
+          for (const target of targets.length ? targets : ['']) {
+            const candidates = passed.filter(p => !target || p.target === target || p.target === target + '/' ||
+              (target.endsWith('.exe') && p.target === normalizePath(target)))
+            if (!candidates.length) reasons.push('尚未验证指定目标：' + target)
+            for (const mobile of narrow && wide ? [true, false] : [narrow ? true : wide ? false : undefined]) {
+              const screens = candidates.filter(p => mobile === undefined || p.mobile === mobile)
+              if (candidates.length && !screens.length) reasons.push('尚未验证指定视口：' + (mobile ? '窄屏' : '宽屏'))
+              for (const label of expected) {
+                if (!screens.some(p => {
+                  const lastChange = p.entries.findLastIndex(changesUi)
+                  return p.entries.slice(lastChange + 1).some(e => e.op === 'assert' && e.target === label)
+                })) reasons.push('尚未验证界面内容：' + label)
+              }
+            }
+          }
+          if (evidence.screens.some(p => p.status === 'unverified' && p.entries.some(changesUi))) reasons.push('操作后尚未重新断言')
+        }
+        if (!checks.length && !uiPassed && !needUi) reasons.push('未指定可自动验证的条件')
+        let status: TaskReview['status'] = uiFailed || results.some(r => r.status === 'failed') ? 'failed' : reasons.length ? 'unverified' : 'passed'
         const usage = taskUsage(taskEvents, spec.budget)
         const exhausted = spec.budget && budgetReason(usage, spec.budget)
         const missing = [...tests].filter(command => !evidence.commands.has(command))
-        if (spec.automatic && !tests.size) warnings.push('没有可核实的测试结果')
+        if (spec.automatic && !tests.size && !(uiOnly && uiPassed)) warnings.push('没有可核实的测试结果')
         if (modules?.missing.size) {
           const paths = [...modules.missing.keys()].slice(0, 5).map(dir => {
             const chain = [dir]
@@ -328,7 +361,7 @@ export function createTaskPolicy(
             reasons.push('待独立核实：' + pending.join('、'))
           }
         }
-        if (spec.automatic && ((!changedPaths.length && !testOnly(spec.goal)) || evidence.requiresReview)) warnings.push('请核对实际改动和测试覆盖范围')
+        if (spec.automatic && ((!changedPaths.length && !testOnly(spec.goal) && !uiOnly) || evidence.requiresReview)) warnings.push('请核对实际改动和测试覆盖范围')
         if (progress.todos.some(todo => todo.status !== 'done')) warnings.push('计划中仍有未完成步骤')
         if (spec.checks.some(c => c.kind === 'changesWithin') && evidence.scopeUncertain) warnings.push('存在无法确认影响范围的工具')
         if (exhausted) {
@@ -342,7 +375,7 @@ export function createTaskPolicy(
         const stalled = status !== 'passed' && progress.repairs > 0 && priorReview?.type === 'task/evaluated'
           && JSON.stringify(priorReview.data.reasons) === JSON.stringify(reasons)
           && JSON.stringify(priorReview.data.changedPaths) === JSON.stringify(changedPaths)
-        const verifyMissing = spec.automatic && (modules?.missing.size || !tests.size && !!spec.suggestions?.length)
+        const verifyMissing = spec.automatic && !uiOnly && (modules?.missing.size || !tests.size && !!spec.suggestions?.length)
           && !spec.checks.some(c => c.kind === 'commandSucceeded')
           && /测试|验证|检查|verify|test/i.test(spec.goal) && !/不要|禁止|不运行|跳过|只(?:能|允许)?(?:跑|运行|执行|验证|检查)|仅限|仅(?:跑|运行|执行)|\bonly\b/i.test(spec.goal)
         if (verifyMissing) reasons.push('请核对项目脚本，执行用户要求的验证并记录结果')
@@ -350,11 +383,12 @@ export function createTaskPolicy(
           : stalled ? 'stalled' : missing.length || verifyMissing ? 'missing' : status === 'failed' ? 'failed' : 'review'
         if (status !== 'passed' && stalled) warnings.push('检查失败原因和变更范围未变化，停止重复修复')
         record({ status, reasons, warnings, changedPaths, observedChecks: checks, results, usage,
+          ...(uiChecks.length ? { uiChecks } : {}),
           ...(evidence.regressions.length ? { regressions: evidence.regressions } : {}),
           ...(status === 'passed' ? {} : { failure }) })
         const limit = spec.repairLimit ?? (spec.repairOnce ? 1 : 0)
         if ((status !== 'failed' && !(status === 'unverified' && verifyMissing)) || progress.repairs >= limit || progress.warnings.length ||
-            stalled || evidence.unsafeRetry || spec.checks.some(c => c.kind === 'changesWithin') ||
+            stalled || evidence.unsafeRetry || needUi || spec.checks.some(c => c.kind === 'changesWithin') ||
             taskEvents.some(e => e.type === 'tool/call' && e.data.name === 'plugin_call')) return false
         if (spec.automatic && (!changedPaths.length || (!tests.size && !verifyMissing) || !root || !trusted(root))) return false
         session.append({ type: 'task/repair', data: { turn, step, reasons } })

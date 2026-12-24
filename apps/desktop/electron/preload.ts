@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { UpdateAppearance } from './update-confirm.ts'
 import type { Panel, Request } from '@lcode/automation'
+import type { BrowserPreview } from './ui-preview.ts'
 
 /**
  * preload（文档 20 §7.1 硬性）：contextBridge 白名单 API。
@@ -226,6 +227,11 @@ const api = {
    * `state` 读当前状态；`onState` 订阅主进程推送的状态变化（下载进度等）。
    * 安装永远由用户点「重启并安装」触发——不静默重启。
    */
+  onBrowserPreview: (handler: (preview: BrowserPreview) => void) => {
+    const listener = (_event: unknown, preview: BrowserPreview) => handler(preview)
+    ipcRenderer.on('lcode:ui.preview', listener)
+    return () => { ipcRenderer.off('lcode:ui.preview', listener) }
+  },
   automation: (input: Request, appearance?: UpdateAppearance): Promise<Panel> =>
     ipcRenderer.invoke('lcode:automation', input, appearance),
   update: {

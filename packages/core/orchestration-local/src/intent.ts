@@ -7,6 +7,11 @@ const restriction = /只读(?:分析|查看|模式|操作|探索|[，,。！!\s]
 const question = /是否|应不应该|要不要|需不需要|建议|怎么(?:做|改|修|实现)|如何|为什么|解释一下|给我讲讲|讲解一下|^(?:请问|分析|帮我(?:看看|看一下|分析|排查)|how |why |should |what )/i
 const action = /^(?:(?:请|麻烦|帮我|给我|现在|直接|先|再|please )\s*)*(?:修复|修改|改成|实现|开发|添加|新增|增加|创建|新建|生成|重构|优化|更新|替换|删除|移除|补充|补上|补齐|写一个|完成|调整|解决|(?:把|将).{1,120}(?:改|换|移|删|加|设|调)|运行测试|执行测试|(?:fix|implement|add|create|write|update|change|refactor|remove|run tests)\b)/i
 
+export function isUiCheck(text: string) {
+  return /^(?:请|帮我|仅|只|直接|\s)*(?:(?:用|通过|使用).{0,36}?插件\s*)?(?:检查|验证|测试|验收|打开)(?:一下)?\s*(?:本地)?(?:页面|网页|界面|窗口|浏览器|桌面应用|https?:\/\/|UI|[\w./-]+\.exe\b)/i.test(text)
+    && !/修复|修改|调整|添加|新增|实现|开发|优化|写入|重构|创建|生成|删除|发布|部署|解释|建议|如何|怎么|为什么|[？?]/.test(text)
+}
+
 export function intent(text: string) {
   if (/^(?:你好|hi|hello|谢谢)[!！。 ]*$/i.test(text)) return 'chat'
   if (/先别动|先别改|不要动手|暂不执行|只看不改|不要做任何改动|仅分析|只做分析|只给方案|只提供建议|不要更改|先不做修改|先停止|停止执行|停止修改/.test(text) || restriction.test(text)) return 'read'
@@ -17,6 +22,7 @@ export function intent(text: string) {
   const query = action.test(text) && !/[?？]/.test(text)
     ? text.replace(/(?:判断|校验|检测|验证)[^，。；\n]{0,80}?是否(?=有效|为|正确|合法|存在|符合|可用)/g, '')
     : text
+  if (isUiCheck(text) && !/要不要|需不需要|应不应该/.test(query)) return 'work'
   if (/是否|要不要|需不需要|应不应该/.test(query)) return 'consult'
   if (/(?:并|然后|再)(?:帮我)?(?:修复|修改|实现|解决)/.test(text) && !/[？?]/.test(text)) return 'work'
   if (question.test(query) || /[?？]\s*$/.test(text)) return 'consult'

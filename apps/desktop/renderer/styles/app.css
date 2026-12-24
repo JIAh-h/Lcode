@@ -1394,6 +1394,7 @@ body.noside .side { display: none; }
 .approval-card-state.allowed { color: var(--state-success); background: var(--bg-inset); }
 .approval-card-state.denied { color: var(--state-error); background: var(--bg-inset); }
 .approval-card-summary { font-size: 13px; color: var(--text-primary); }
+.ap-action, .approval-card-summary { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 38vh; overflow: auto; }
 .approval-card-command { max-height: 110px; margin: 0; padding: 7px 9px; overflow: auto; border-radius: 6px; background: var(--bg-inset); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval-card-basis, .approval-card-meta { color: var(--text-secondary); font-size: 11.5px; line-height: 18px; overflow-wrap: anywhere; }
 .approval-card-danger { display: flex; flex-direction: column; gap: 3px; padding: 7px 9px; border-left: 3px solid var(--state-error); border-radius: 5px; background: var(--bg-inset); color: var(--text-secondary); font-size: 11.5px; overflow-wrap: anywhere; }

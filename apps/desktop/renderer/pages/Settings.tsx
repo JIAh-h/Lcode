@@ -3111,7 +3111,7 @@ function PluginSection() {
       // 关闭后该项不再参与装配，需从持久化列表补回，用户才能重新开启。
       const off = Array.isArray(disabled) ? disabled as string[] : []
       const available = new Set([...(composition.entries ?? []).map(item => item.id), ...off])
-      setBundleIds(['web-provider', 'lsp-provider'].filter(id => available.has(id)))
+      setBundleIds(['web-provider', 'lsp-provider', 'ui-provider'].filter(id => available.has(id)))
       setDisabledBundles(off)
     }).catch(() => toast(t('读取插件失败')))
   }, [])
@@ -3263,7 +3263,7 @@ function PluginSection() {
                     disabled={togglingBundle !== undefined}
                     onChange={() => void toggleBundle(id)}
                   />
-                  <span>{id === 'web-provider' ? t('网页搜索') : t('语言服务（LSP）')}</span>
+                  <span>{id === 'ui-provider' ? t('界面验证') : id === 'web-provider' ? t('网页搜索') : t('语言服务（LSP）')}</span>
                   {off && <em className="bundle-off">{t('已禁用')}</em>}
                 </label>
               )

@@ -1,6 +1,6 @@
 {
   "name": "@lcode/llm-gateway",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "统一网关适配器",
   "type": "module",
   "private": true,

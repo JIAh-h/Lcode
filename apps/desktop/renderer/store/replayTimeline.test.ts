@@ -25,6 +25,18 @@ function run(turn: number, offset: number, start: number): SessionEvent[] {
 }
 
 describe('read-only session trace', () => {
+  it('uses the recorded assertion instead of a plugin success message', () => {
+    const events = run(1,0,0).map(e => {
+      if (e.type === 'tool/call') return {...e, data:{...e.data,name:'plugin_call'}}
+      if (e.type !== 'tool/result') return e
+      const proof = {root:'test',target:'app.exe',mobile:false,status:'failed',
+        entries:[{op:'assert',ok:false,elapsed:1,step:1,target:'Saved'}]}
+      return {...e,data:{...e.data,meta:{uiProofs:[proof]},message:{...e.data.message,content:'passed'}}}
+    })
+    const row = projectTrace(events)[0]?.rows.find(r => r.kind === 'tool')
+    expect(row?.failed).toBe(true)
+    expect(outputPreview(row!)).toContain('app.exe · Saved')
+  })
   it('pairs tools after step/end with their own request even with sparse seqs and reused IDs', () => {
     const turns = projectTrace([...run(1, 40, 1000), ...run(2, 60, 4000)])
     expect(turns[0]?.rows.map(r => r.kind)).toEqual(['input', 'model', 'tool'])

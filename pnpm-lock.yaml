@@ -111,6 +111,9 @@ importers:
       '@lcode/tool-automation':
         specifier: workspace:*
         version: link:../../packages/automation/tool-automation
+      '@lcode/tool-ui':
+        specifier: workspace:*
+        version: link:../../packages/interaction/tool-ui
       '@lcode/web-fetch':
         specifier: workspace:^
         version: link:../../packages/web/web-fetch
@@ -151,6 +154,9 @@ importers:
       rcedit:
         specifier: ^5.0.2
         version: 5.0.2
+      tsx:
+        specifier: ^4.19.2
+        version: 4.23.13
       wait-on:
         specifier: ^8.0.1
         version: 8.0.5
@@ -507,6 +513,9 @@ importers:
       '@lcode/tool-todo':
         specifier: workspace:*
         version: link:../../interaction/tool-todo
+      '@lcode/tool-ui':
+        specifier: workspace:*
+        version: link:../../interaction/tool-ui
       '@lcode/tool-web':
         specifier: workspace:*
         version: link:../../web/tool-web
@@ -1007,6 +1016,9 @@ importers:
       '@lcode/tools':
         specifier: workspace:*
         version: link:../../core/tools
+      '@lcode/util':
+        specifier: workspace:*
+        version: link:../../util
 
   packages/fs/fs:
     dependencies:
@@ -1156,6 +1168,21 @@ importers:
       '@lcode/session':
         specifier: workspace:*
         version: link:../../core/session
+      '@lcode/tools':
+        specifier: workspace:*
+        version: link:../../core/tools
+      '@lcode/util':
+        specifier: workspace:*
+        version: link:../../util
+
+  packages/interaction/tool-ui:
+    dependencies:
+      '@lcode/session':
+        specifier: workspace:*
+        version: link:../../core/session
+      '@lcode/subprocess':
+        specifier: workspace:*
+        version: link:../../subprocess/subprocess
       '@lcode/tools':
         specifier: workspace:*
         version: link:../../core/tools

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionEvent } from '@lcode/session'
+import { uiProofsOf } from '@lcode/session'
 
 /**
  * 附件内容寻址存储。
@@ -77,6 +78,10 @@ export function attachmentPath(input: {
 export function attachmentRefsOf(events: readonly SessionEvent[]): readonly StoredAttachment[] {
   const seen = new Map<string, StoredAttachment>()
   for (const event of events) {
+    if (event.type === 'tool/result') {
+      for (const proof of uiProofsOf(event.data.meta))
+        for (const entry of proof.entries) if (entry.image) collectBlock(entry.image, seen)
+    }
     const blocks =
       event.type === 'user/message'
         ? event.data.content

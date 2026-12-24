@@ -161,6 +161,7 @@ export class StudioHost {
       }
     }
     visit([g])
+    if (g.manifest.contributes.studio!.grants.includes('ui')) throw Error('界面插件需要前台逐次确认，不能加入后台自动化')
     const effects = action.mode === 'query' ? [] : [
       ...(g.manifest.contributes.studio!.grants.includes('git') ? ['git'] : []),
       ...(g.manifest.permissions.spawn?.allow ?? []),
@@ -301,7 +302,8 @@ export class StudioHost {
             throw err
           }
         }
-        if (level === 'query' || (level === 'check' && !['git', 'read', 'check', 'save'].includes(effect.op)) ||
+        if (effect.op === 'ui' && (level !== 'check' || path.length !== 1)) throw Error('界面操作仅允许顶层检查动作')
+        if (level === 'query' || (level === 'check' && !['git', 'read', 'check', 'save', 'ui'].includes(effect.op)) ||
             (path.length > 1 && !['git', 'check', 'read'].includes(effect.op))) throw Error('对话动作禁止此操作')
         for (const owner of path) checkEffect(owner.manifest, effect)
         if (effect.op === 'save') {

@@ -165,6 +165,15 @@ html[data-theme='dark'] .replay {
 .trace-block:first-child h4 { margin-top: 0; }
 .trace-scroll h4 button { margin-left: auto; font-size: 12px; font-weight: 400; }
 .trace-scroll pre, .trace-input { white-space: pre-wrap; }
+.trace-ui-proof strong { margin-left: auto; color: var(--text-secondary); }
+.trace-ui-proof strong[data-status="failed"] { color: var(--state-error); }
+.trace-ui-proof strong[data-status="passed"] { color: var(--state-success); }
+.trace-ui-proof ol { padding: 0; margin: 8px 0 16px; list-style: none; }
+.trace-ui-proof li { border-bottom: 1px solid var(--border); padding: 7px 0; }
+.trace-ui-proof li div { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+.trace-ui-proof li b { font-weight: 550; }
+.trace-ui-proof small { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.trace-ui-proof img { display: block; max-width: 100%; max-height: 440px; margin: 8px auto; border-radius: 8px; }
 .trace-scroll pre {
   max-width: 100%; padding: 10px 12px; font: 12px/1.65 var(--font-mono);
   border-radius: 8px; background: var(--bg-panel); border: 1px solid var(--border-subtle);

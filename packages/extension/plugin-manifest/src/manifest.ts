@@ -15,7 +15,7 @@ export interface PluginPermissions {
 }
 
 export const STUDIO_SLOTS = ['theme', 'sidebar.bottom', 'conversation.top', 'settings.section'] as const
-export const STUDIO_GRANTS = ['storage', 'usage', 'media', 'notify', 'model', 'git'] as const
+export const STUDIO_GRANTS = ['storage', 'usage', 'media', 'notify', 'model', 'git', 'ui'] as const
 
 export type ServiceShape = Readonly<Record<string, 'string' | 'number' | 'boolean'>>
 export type StudioContract = {

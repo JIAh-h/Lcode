@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tool-terminal",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "终端工具消费包（21 §3.7）",
   "type": "module",
   "private": true,

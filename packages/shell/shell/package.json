@@ -1,6 +1,6 @@
 {
   "name": "@lcode/shell",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Lcode 能力层接口：Shell 命令执行（文档 20 §6.1 shell 族，ctx.shell）",
   "type": "module",
   "private": true,

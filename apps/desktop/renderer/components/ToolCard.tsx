@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { CardType, ModelMessage, ToolResultMessage } from '@lcode/session'
+import { uiProofsOf } from '@lcode/session'
+import { uiSummary } from '../store/replayTimeline.ts'
 import { t } from '../i18n/index.ts'
 import { sessionBridge, type HistoryBodyResult } from '../store/sessionBridge.ts'
 
@@ -235,7 +237,8 @@ export function ToolCard({ sessionId, call, result, resultSeq, initiallyExpanded
   const [bodyLoading, setBodyLoading] = useState(false)
   const [bodyError, setBodyError] = useState<string | null>(null)
   const pending = result === undefined
-  const failed = result?.message.isError === true
+  const proof = ['ui_test','plugin_call'].includes(call.name) ? uiProofsOf(result?.meta)[0] : undefined
+  const failed = result?.message.isError === true || proof?.status === 'failed'
 
   const loadWhy = (): void => {
     const api = sessionBridge()
@@ -262,9 +265,10 @@ export function ToolCard({ sessionId, call, result, resultSeq, initiallyExpanded
   return (
     <article className={`toolcard toolcard-${card}${pending ? ' pending' : ''}${failed ? ' failed' : ''}`}>
       <button className="toolcard-head" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        <span className="toolcard-marker">{pending ? '…' : failed ? '!' : '✓'}</span>
-        <span className="toolcard-title">{cardLabel(card)}</span>
-        <span className="toolcard-summary">{summary(call, result, card)}</span>
+        <span className="toolcard-marker">{pending ? '…' : failed ? '!' : proof?.status === 'unverified' ? '–' : '✓'}</span>
+        <span className="toolcard-title">{proof || call.name === 'ui_test' ? t('界面验证') : cardLabel(card)}</span>
+        <span className="toolcard-summary">{proof ? uiSummary(proof) : call.name === 'ui_test' ?
+          String(callArgs(call)?.['target'] ?? '') : summary(call, result, card)}</span>
         <span className="toolcard-chevron">{expanded ? '⌃' : '⌄'}</span>
       </button>
       {expanded && (

@@ -124,18 +124,33 @@ jobs:
         timeout-minutes: 5
         run: pnpm --filter @lcode/desktop smoke:automation
 
-      - name: 真实安装器从 v0.1.7 升级，验证已有会话和登录启动
+      - name: 验证 Chromium 操作与三个项目的修复回放
+        timeout-minutes: 5
+        run: pnpm --filter @lcode/desktop smoke:ui
+
+      - name: 验证 Windows 测试窗口与中止清理
+        timeout-minutes: 5
+        run: pnpm --filter @lcode/desktop smoke:ui-win
+
+      - name: 验证会话预览、审批、任务卡和轨迹截图
+        timeout-minutes: 5
+        run: pnpm --filter @lcode/desktop smoke:ui-preview
+
+      - name: 真实安装器从 v0.1.8 升级，验证已有会话和登录启动
         timeout-minutes: 8
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          LCODE_TEST_PREVIOUS_VERSION: '0.1.8'
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '需要临时 Windows runner' }
-          $old = Join-Path $env:RUNNER_TEMP 'Lcode-Setup-0.1.7.exe'
+          $previous = $env:LCODE_TEST_PREVIOUS_VERSION
+          if ($env:LCODE_RELEASE_TAG -eq "v$previous") { throw '升级验收需要高于旧版的候选版本' }
+          $old = Join-Path $env:RUNNER_TEMP "Lcode-Setup-$previous.exe"
           $dest = Join-Path $env:RUNNER_TEMP 'LcodeUpgrade'
-          Invoke-WebRequest 'https://github.com/JIAh-h/Lcode/releases/download/v0.1.7/Lcode-Setup-0.1.7.exe' -OutFile $old -MaximumRetryCount 2
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '9348594932BE79ACE5719739C37C1F6B2E5A87D8E63092479B766A0D12D1991B') { throw '旧安装器摘要不匹配' }
+          Invoke-WebRequest "https://github.com/JIAh-h/Lcode/releases/download/v$previous/Lcode-Setup-$previous.exe" -OutFile $old -MaximumRetryCount 2
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '53CD09DF152E0D68C8311E6620A1FA5FC00460AFD156875FF4C900AF90F75AEB') { throw '旧安装器摘要不匹配' }
           $process = Start-Process -FilePath $old -ArgumentList '/S',"/D=$dest" -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "旧版安装失败 $($process.ExitCode)" }
           $env:LCODE_TEST_EXE = Join-Path $dest 'Lcode.exe'
@@ -159,15 +174,15 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body: |
-            ## v0.1.8 · 持续自动化与后台运行
+            ## v0.1.9 · 浏览器与桌面操作
 
-            - 在侧栏「自动化」为已信任的项目创建定时或事件任务。可汇总 Git 变更、提交后跑测试、调用 SDK 2 插件生成本地草稿。自然语言填表和后台调度均不调用模型。
-            - 可单次试运行、限制运行次数与时长、暂停或撤销授权。意外退出后，结果不明确的运行停止并等待人工核实。
-            - 可选关闭窗口后保留托盘、登录 Windows 时启动。默认关闭，完全退出后不再调度。
-            - 会话时间轴改为只读执行轨迹，可按轮次、时长、异常筛选，逐步查看模型回复、工具结果和上下文。
-            - 修复安装器浏览自定义目录时未补齐 Lcode 子目录的问题，更新确认使用应用主题。下载及安装仍由你主动选择。
+            - 在可信项目中，让 Lcode 打开本地测试页面，填写表单、点击控件，核对操作后的可见结果。支持桌面和手机宽度。
+            - 会话中可查看浏览器操作位置、进度和逐步画面，随时收起或暂停本轮任务。
+            - Windows 支持验证工作区内受信任的测试程序。仅操作本次启动的窗口，需要完全访问权限。程序以当前用户身份运行，请只选择可信程序。
+            - 任务卡区分已验证、失败和待验证。执行轨迹可查看每一步的耗时、核对结果和按要求保存的截图。
+            - 创造模式支持为 SDK 2 插件添加界面验证能力。每份操作计划都需单独确认，浏览器使用独立实例，不读取日常浏览器的登录状态。
 
-            [查看自动化使用指南与运行限制](https://github.com/JIAh-h/Lcode/blob/v0.1.8/docs/37-本地自动化与后台运行.md)
+            [查看界面验证使用指南与运行限制](https://github.com/JIAh-h/Lcode/blob/v0.1.9/docs/38-浏览器与桌面操作.md)
 
             ## 安装
 

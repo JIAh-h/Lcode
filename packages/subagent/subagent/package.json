@@ -1,6 +1,6 @@
 {
   "name": "@lcode/subagent",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Lcode 能力层接口：子代理（能力只可收窄，深度有限，ctx.subagents）",
   "type": "module",
   "private": true,

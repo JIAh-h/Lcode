@@ -5,10 +5,13 @@ import { join } from 'node:path'
 const ROOT = process.cwd()
 
 function walk(dir, out = []) {
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name)
-    if (statSync(p).isDirectory()) walk(p, out)
-    else if (/\.(ts|tsx|json|css)$/.test(name)) out.push(p)
+  // pnpm links workspace packages under node_modules. Following them counts the
+  // same source repeatedly and can exceed Windows path limits.
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.isSymbolicLink()) continue
+    const p = join(dir, entry.name)
+    if (entry.isDirectory()) walk(p, out)
+    else if (entry.isFile() && /\.(ts|tsx|json|css)$/.test(entry.name)) out.push(p)
   }
   return out
 }

@@ -12,6 +12,18 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
 describe('内容寻址附件', () => {
+  it('保留宿主截图引用，忽略错误的步骤状态和伪造的截图路径', () => {
+    const image = { type:'image-ref', mediaType:'image/png', bytes:10, hash:'c'.repeat(64) }
+    const proof = { root:'test', target:'app.exe', mobile:false, status:'unverified',
+      entries:[{op:'screenshot', step:1, target:'', elapsed:20, ok:true, image}] }
+    const refs = () => attachmentRefsOf([{type:'tool/result', data:{message:{content:''},meta:{uiProofs:[proof]}}}] as unknown as SessionEvent[])
+    expect(refs()).toEqual([{hash:image.hash, mediaType:image.mediaType, bytes:image.bytes}])
+    proof.status = 'passed'
+    expect(refs()).toEqual([])
+    proof.status = 'unverified'
+    image.hash = '../x'
+    expect(refs()).toEqual([])
+  })
   it('同内容只落一份，可读回；GC 只删无引用项', () => {
     const data = Buffer.from('same-image').toString('base64')
     const first = putAttachment({ home, mediaType: 'image/jpeg', data })

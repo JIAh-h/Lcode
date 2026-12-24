@@ -43,6 +43,7 @@ import { FALLBACK_CONTEXT_WINDOW } from '@lcode/model-api'
  */
 
 export interface AgentRuntimeOptions {
+  readonly uiDrivers?: import('@lcode/tool-ui').DriverSet
   readonly confirmPlugin?: (ref: { id: string; version: string }) => Promise<boolean>
   readonly confirmLegacyCheck?: (label: string) => Promise<boolean>
   readonly onPluginChange?: (id: string) => void
@@ -148,7 +149,7 @@ import { StudioHost, studioCatalog, createInProcessPluginHost, createPluginRoute
 import { createLocalSkillFilesystem } from '@lcode/skill-filesystem'
 import { registerSkillTools } from '@lcode/tool-skill'
 import { createPluginInstallTool, createPluginVerifyTool } from '@lcode/tool-plugin'
-import { registerStudioTools } from './studio-services.ts'
+import { registerStudioTools, registerUiTools } from './studio-services.ts'
 import { verifyPluginInSandbox } from './plugin-verify.ts'
 import { createLocalAgentPresets, type PresetSnapshot } from '@lcode/agent-presets'
 import { applyBundleFilter, composeRuntimeProfile, type InternalBundleEntry, type RuntimeCompositionSnapshot, type RuntimeDisposer } from '@lcode/runtime-composition'
@@ -894,6 +895,17 @@ function createOptionalCapabilityEntries(
 ): readonly InternalBundleEntry[] {
   const entries: InternalBundleEntry[] = []
   entries.push(...createPluginBundleEntries(plugins))
+  const drivers = options.uiDrivers
+  if (drivers) entries.push({
+    id: 'ui-provider',
+    requires: ['sessions', 'tools', 'workspaceTrust', 'permissionPresets', 'planMode', 'subprocess'],
+    provides: ['uiRunner'],
+    mount(ctx) {
+      const sessions = getSessions()
+      if (!sessions) throw Error('缺少界面测试所需的会话服务')
+      return registerUiTools({ ctx, sessions }, drivers, options.approval)
+    },
+  })
   if (options.web !== undefined) {
     const web = options.web
     entries.push({

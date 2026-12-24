@@ -1,6 +1,6 @@
 {
   "name": "@lcode/plugin-host",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "插件宿主（独立 utility process，类型化 RPC）",
   "type": "module",
   "private": true,

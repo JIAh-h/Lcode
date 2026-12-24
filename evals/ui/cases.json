@@ -1,0 +1,447 @@
+[
+  {
+    "platform": "web",
+    "name": "网页初始状态与桌面视口校验",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "observe"
+      },
+      {
+        "op": "assert",
+        "target": "Pending"
+      },
+      {
+        "op": "assert",
+        "target": "1280"
+      },
+      {
+        "op": "screenshot"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "web",
+    "name": "网页输入中文并延迟保存",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "fill",
+        "target": "#field",
+        "value": "测试项目"
+      },
+      {
+        "op": "click",
+        "target": "#save"
+      },
+      {
+        "op": "wait",
+        "target": "Saved 测试项目"
+      },
+      {
+        "op": "assert",
+        "target": "Saved 测试项目"
+      },
+      {
+        "op": "screenshot"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "web",
+    "name": "网页回车键保存英文内容",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "fill",
+        "target": "Project",
+        "value": "Alpha"
+      },
+      {
+        "op": "press",
+        "target": "Project",
+        "value": "Enter"
+      },
+      {
+        "op": "wait",
+        "target": "Saved Alpha"
+      },
+      {
+        "op": "assert",
+        "target": "Saved Alpha"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "web",
+    "name": "网页空输入保存提示必填",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "click",
+        "target": "Save"
+      },
+      {
+        "op": "wait",
+        "target": "Required"
+      },
+      {
+        "op": "assert",
+        "target": "Required"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "web",
+    "name": "网页清空后重新填写保存",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "fill",
+        "target": "Project",
+        "value": "First"
+      },
+      {
+        "op": "click",
+        "target": "Save"
+      },
+      {
+        "op": "wait",
+        "target": "Saved First"
+      },
+      {
+        "op": "assert",
+        "target": "Saved First"
+      },
+      {
+        "op": "click",
+        "target": "Clear"
+      },
+      {
+        "op": "assert",
+        "target": "Cleared"
+      },
+      {
+        "op": "fill",
+        "target": "#field",
+        "value": "Second"
+      },
+      {
+        "op": "click",
+        "target": "#save"
+      },
+      {
+        "op": "wait",
+        "target": "Saved Second"
+      },
+      {
+        "op": "assert",
+        "target": "Saved Second"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "web",
+    "name": "网页复选框开关切换",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "click",
+        "target": "Preview"
+      },
+      {
+        "op": "assert",
+        "target": "Preview on"
+      },
+      {
+        "op": "click",
+        "target": "#preview"
+      },
+      {
+        "op": "assert",
+        "target": "Preview off"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "web",
+    "name": "网页颜色下拉框红蓝切换",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "fill",
+        "target": "Color",
+        "value": "red"
+      },
+      {
+        "op": "assert",
+        "target": "Color red"
+      },
+      {
+        "op": "fill",
+        "target": "Color",
+        "value": "blue"
+      },
+      {
+        "op": "assert",
+        "target": "Color blue"
+      },
+      {
+        "op": "screenshot"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "web",
+    "name": "网页窄屏模式视口与保存",
+    "mobile": true,
+    "steps": [
+      {
+        "op": "assert",
+        "target": "400"
+      },
+      {
+        "op": "fill",
+        "target": "Project",
+        "value": "移动端"
+      },
+      {
+        "op": "click",
+        "target": "Save"
+      },
+      {
+        "op": "wait",
+        "target": "Saved 移动端"
+      },
+      {
+        "op": "assert",
+        "target": "Saved 移动端"
+      },
+      {
+        "op": "screenshot"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "web",
+    "name": "网页点击同名按钮被拦截",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "observe"
+      },
+      {
+        "op": "click",
+        "target": "Duplicate"
+      }
+    ],
+    "expect": "blocked"
+  },
+  {
+    "platform": "web",
+    "name": "网页断言不存在文本导致失败",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "fill",
+        "target": "Project",
+        "value": "Beta"
+      },
+      {
+        "op": "click",
+        "target": "Save"
+      },
+      {
+        "op": "wait",
+        "target": "Saved Beta"
+      },
+      {
+        "op": "assert",
+        "target": "Saved Gamma"
+      }
+    ],
+    "expect": "failed"
+  },
+  {
+    "platform": "win",
+    "name": "Windows初始状态检查",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "observe"
+      },
+      {
+        "op": "assert",
+        "target": "Pending"
+      },
+      {
+        "op": "screenshot"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "win",
+    "name": "Windows输入中文并保存",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "fill",
+        "target": "Project",
+        "value": "桌面项目"
+      },
+      {
+        "op": "click",
+        "target": "Save"
+      },
+      {
+        "op": "assert",
+        "target": "Saved 桌面项目"
+      },
+      {
+        "op": "screenshot"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "win",
+    "name": "Windows使用ID定位清空后重填",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "fill",
+        "target": "#field",
+        "value": "Old"
+      },
+      {
+        "op": "click",
+        "target": "#save"
+      },
+      {
+        "op": "assert",
+        "target": "Saved Old"
+      },
+      {
+        "op": "click",
+        "target": "#clear"
+      },
+      {
+        "op": "assert",
+        "target": "Cleared"
+      },
+      {
+        "op": "fill",
+        "target": "#field",
+        "value": "New"
+      },
+      {
+        "op": "click",
+        "target": "#save"
+      },
+      {
+        "op": "assert",
+        "target": "Saved New"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "win",
+    "name": "Windows空输入保存校验必填",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "click",
+        "target": "Save"
+      },
+      {
+        "op": "assert",
+        "target": "Required"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "win",
+    "name": "Windows复选框切换状态",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "click",
+        "target": "Preview"
+      },
+      {
+        "op": "assert",
+        "target": "Preview on"
+      },
+      {
+        "op": "click",
+        "target": "#preview"
+      },
+      {
+        "op": "assert",
+        "target": "Preview off"
+      }
+    ],
+    "expect": "passed"
+  },
+  {
+    "platform": "win",
+    "name": "Windows仅观察无断言未验证",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "observe"
+      },
+      {
+        "op": "screenshot"
+      }
+    ],
+    "expect": "unverified"
+  },
+  {
+    "platform": "win",
+    "name": "Windows点击禁用按钮被拦截",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "observe"
+      },
+      {
+        "op": "click",
+        "target": "Disabled"
+      }
+    ],
+    "expect": "blocked"
+  },
+  {
+    "platform": "win",
+    "name": "Windows错误预期文本断言失败",
+    "mobile": false,
+    "steps": [
+      {
+        "op": "fill",
+        "target": "Project",
+        "value": "WinTest"
+      },
+      {
+        "op": "click",
+        "target": "Save"
+      },
+      {
+        "op": "assert",
+        "target": "Saved Wrong"
+      }
+    ],
+    "expect": "failed"
+  }
+]

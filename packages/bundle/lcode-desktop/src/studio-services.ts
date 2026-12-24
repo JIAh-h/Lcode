@@ -13,6 +13,7 @@ import type { AgentRuntime } from './agent-runtime.ts'
 import type { ApprovalService } from '@lcode/approval'
 import type { StudioHost } from '@lcode/plugin-host'
 import { studioTools } from '@lcode/tool-plugin'
+import { createUiRunner, type DriverSet, type UiProof } from '@lcode/tool-ui'
 
 // 只复用当日未变更文件的汇总，日志仍是唯一数据源。文件被移动、删除或跨日后淘汰。
 const dailyRows = new Map<string, { stamp: string; rows: UsageRow[] }>()
@@ -70,6 +71,36 @@ export interface StudioApproval {
 
 type StudioRuntime = Pick<AgentRuntime, 'ctx' | 'sessions'>
 
+declare module '@lcode/context' {
+  interface Services {
+    uiRunner: Pick<ReturnType<typeof createUiRunner>, 'run'>
+  }
+}
+
+export function registerUiTools(rt: StudioRuntime, drivers: DriverSet, approval?: ApprovalService) {
+  const ui = createUiRunner({
+    drivers,
+    access(sessionId) {
+      const root = rt.sessions.workspaceOf(sessionId)
+      const preset = rt.ctx.get('permissionPresets').get()
+      const trusted = root && rt.ctx.get('workspaceTrust').list().find(w => w.path === resolve(root))
+      if (!root || !trusted || preset === '只读' || rt.ctx.get('planMode').isActive(sessionId) ||
+          rt.ctx.get('sessionRoles').roleOf(sessionId) !== 'normal') throw Error('界面测试需要可信工作区、普通会话及执行权限')
+      return { root, full: preset === '完全访问', trustedAt: trusted.trustedAt }
+    },
+    async approve({ sessionId, callId, signal, source }, summary) {
+      const decision = await approval?.ask({
+        callId, action: { tool: source ? 'plugin_call' : 'ui_test', summary },
+        basis: { source: 'guard', reason: '仅批准当前测试实例及所列操作' }, impact: {},
+      }, { session: rt.sessions.sessionServiceFor(sessionId), signal })
+      return decision === 'allowed-once'
+    },
+  })
+  const unregister = rt.ctx.get('tools').register(ui.tool)
+  const remove = rt.ctx.set('uiRunner', { run: ui.run })
+  return () => { ui.dispose(); remove(); unregister() }
+}
+
 export function registerStudioTools(rt: StudioRuntime, host: StudioHost, home: string, approval?: ApprovalService) {
   const tools = studioTools({
     list: () => host.actions(),
@@ -96,8 +127,20 @@ export function registerStudioTools(rt: StudioRuntime, host: StudioHost, home: s
       const usage = host.list().find(p => p.id === id && p.version === version)?.grants.includes('usage')
       await ask('运行插件并将结果交给模型' + (usage ? '，包含本机今日各模型用量汇总' : '') + (input ? '\n输入：' + input : ''), signal)
       const checks: { command: string; exitCode: number; root: string; report: ReturnType<typeof checkReport> }[] = []
+      const uiProofs: UiProof[] = []
       const text = await host.invoke({ id, version }, mode, name, input, usage ? dailyUsage(home) : [], async (effect, abort, path, execution) => {
         assertAllowed()
+        if (effect.op === 'ui') {
+          if (!rt.ctx.has('uiRunner')) throw Error('界面验证未启用，请检查桌面端的内置能力设置')
+          if (mode !== 'check' || path.length !== 1 || uiProofs.length || checks.length) throw Error('仅允许在顶层检查动作中执行一份独立界面计划')
+          const ui = rt.ctx.get('uiRunner')
+          const run = (child: AbortSignal) => ui.run(JSON.parse(effect.value), { sessionId, callId,
+            signal: AbortSignal.any([abort, child]), source: path[0]! })
+          const result = execution ? await execution.child('ui_test', 'external', c => run(c.signal)) : await run(signal)
+          uiProofs.push(result.proof)
+          return { status: result.proof.status, items: result.untrustedPage, issues: result.issues }
+        }
+        if (uiProofs.length && effect.op === 'check') throw Error('请将命令检查与界面计划分开执行')
         if (effect.op !== 'check' && effect.op !== 'read' && effect.op !== 'git') throw Error('不支持的项目操作')
         const run = (signal: AbortSignal) => studioEffect(rt, sessionId, effect, signal, {
           approve: async (op, target) => { await ask(path.join(' → ') + '\n' + op + ' · ' + target, signal); return true },
@@ -109,7 +152,7 @@ export function registerStudioTools(rt: StudioRuntime, host: StudioHost, home: s
         assertAllowed()
         return result
       }, signal, request.execution)
-      return { text, checks }
+      return { text, checks, ...(uiProofs.length ? { uiProofs } : {}) }
     },
   })
   const unregister = tools.map(tool => rt.ctx.get('tools').register(tool))
@@ -121,6 +164,7 @@ export async function studioEffect(rt: StudioRuntime, sessionId: string, effect:
   signal: AbortSignal, ui: StudioApproval,
   record?: (check: { root: string; command: string; exitCode: number; report: ReturnType<typeof checkReport> }) => void) {
   const { op, value } = effect
+  if (op === 'ui') throw Error('界面计划仅允许通过已授权的会话检查动作执行')
   const ctx = rt.ctx
   const ask = async (target: string) => {
     signal.throwIfAborted()

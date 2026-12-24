@@ -1,6 +1,6 @@
 {
   "name": "@lcode/llm-deepseek",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "DeepSeek 适配器（批次④首个真实适配器）",
   "type": "module",
   "private": true,

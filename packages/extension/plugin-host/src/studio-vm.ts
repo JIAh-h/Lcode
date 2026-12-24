@@ -113,7 +113,7 @@ export async function runStudioAction(source: string, ctx: StudioContext, name: 
         if (typeof req.service !== 'string' || typeof req.method !== 'string' ||
             req.service.includes('/') || req.method.includes('/')) throw Error('服务标识不合法')
         values(req.input)
-      } else if (!['save', 'notify', 'check', 'read', 'fetch', 'model', 'git'].some(k => k === req.op) ||
+      } else if (!['save', 'notify', 'check', 'read', 'fetch', 'model', 'git', 'ui'].some(k => k === req.op) ||
           (req.op !== 'save' && (typeof req.value !== 'string' || req.value.length > 8192))) throw Error('不支持的插件请求')
       if (req.op === 'save') values(req.value)
       const reply = await effect(req as unknown as StudioEffect)

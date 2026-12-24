@@ -1,12 +1,39 @@
 import { useEffect, useState } from 'react'
-import type { ModelMessage } from '@lcode/session'
+import { uiProofsOf, type UiEntry, type ModelMessage } from '@lcode/session'
 import { t } from '../i18n/index.ts'
-import { compact, contentText, elapsed, type ModelRow, type ToolRow, type TraceRow, type TraceTurn } from '../store/replayTimeline.ts'
-import { sessionBridge, type HistorySnapshot } from '../store/sessionBridge.ts'
+import { compact, contentText, elapsed, uiOp, type ModelRow, type ToolRow, type TraceRow, type TraceTurn } from '../store/replayTimeline.ts'
+import { attachmentBridge, sessionBridge, type HistorySnapshot } from '../store/sessionBridge.ts'
 import { ToolCard } from './ToolCard.tsx'
 import { Glyph } from './WorkspaceArt.tsx'
 import { Markdown } from './Markdown.tsx'
 import { laneName, rowPreview, rowTitle } from './TraceOverview.tsx'
+
+function Screenshot({ image }: { image: NonNullable<UiEntry['image']> }) {
+  const [data, setData] = useState<string>()
+  useEffect(() => {
+    let active = true
+    const attachments = attachmentBridge()
+    if (!attachments) setData('')
+    else void attachments.read({ hash: image.hash, media_type: image.mediaType })
+      .then(value => { if (active) setData(value.data) }, () => { if (active) setData('') })
+    return () => { active = false }
+  }, [image.hash, image.mediaType])
+  return data ? <img alt={t('界面截图')} src={'data:image/png;base64,' + data}/> :
+    <span>{data === '' ? t('截图不可用') : t('加载中…')}</span>
+}
+
+function ScreenEvidence({ row }: { row: ToolRow }) {
+  const [proof] = uiProofsOf(row.result?.data.meta)
+  if (!proof || !['ui_test','plugin_call'].includes(row.call.data.name)) return null
+  return <section className="trace-ui-proof">
+    <h4>{t('界面验证')}<strong data-status={proof.status}>{t(proof.status === 'passed' ? '已验证' : proof.status === 'failed' ? '未通过' : '待验证')}</strong></h4>
+    <code>{proof.target}{proof.mobile && ' · ' + t('窄屏')}</code>
+    <ol>{proof.entries.map(e => <li key={e.step}>
+      <div><span className={e.ok ? '' : 'trace-failed'}>{e.step}</span><b>{t(uiOp[e.op] ?? e.op)}</b>{e.target}<small>{e.elapsed} ms</small></div>
+      {e.image && <Screenshot key={e.image.hash} image={e.image}/>}
+    </li>)}</ol>
+  </section>
+}
 
 function pretty(value: unknown) {
   return JSON.stringify(value, (_key, item) => item?.type === 'image' && item.mediaType ? { ...item, data: '[…]' } : item, 2)
@@ -144,7 +171,7 @@ export function TraceDetails({ sessionId, turn, row, previous, next, close }: Pr
         </div>
         {row.kind === 'input' && <div className="trace-input">{row.text}</div>}
         {row.kind === 'model' && <ModelOverview row={row}/>}
-        {row.kind === 'tool' && <ToolOverview row={row} sessionId={sessionId}/>}
+        {row.kind === 'tool' && <><ScreenEvidence row={row}/><ToolOverview row={row} sessionId={sessionId}/></>}
       </>}
       {tab === 'args' && row.kind === 'tool' && <TextBlock title={t('原始参数')} text={row.call.data.arguments}/>}
       {tab === 'result' && row.kind === 'tool' && <>

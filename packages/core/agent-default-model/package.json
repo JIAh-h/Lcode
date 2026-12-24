@@ -1,6 +1,6 @@
 {
   "name": "@lcode/agent-default-model",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Lcode 骨架层：“当前用哪个模型”的唯一权威（文档 20 §5.5，ctx.agentDefaultModel）",
   "type": "module",
   "private": true,

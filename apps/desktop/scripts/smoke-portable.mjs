@@ -41,7 +41,8 @@ try {
       if (!previous) await verifySandbox(cdp)
       else {
         const oldVersion = await cdp.eval('window.lcode.getVersion()')
-        if (oldVersion !== '0.1.7') throw new Error('预期从 0.1.7 升级，实际版本 ' + oldVersion)
+        const expected = process.env.LCODE_TEST_PREVIOUS_VERSION ?? '0.1.8'
+        if (oldVersion !== expected) throw new Error('预期从 ' + expected + ' 升级，实际版本 ' + oldVersion)
         report('正在用旧版写入测试数据 ' + oldVersion)
       }
       if (!initial.bridge.session || !initial.bridge.model) throw new Error('portable preload 桥不完整')

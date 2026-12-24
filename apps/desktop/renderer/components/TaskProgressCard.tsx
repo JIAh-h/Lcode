@@ -114,6 +114,9 @@ export function TaskProgressCard({ task, continueDisabled, onContinue }: {
         {task.todos.length > 0 && <progress value={done} max={task.todos.length} aria-label={t('任务清单')} />}
         {task.repairs > 0 ? <p>{t('已尝试修复 {n} 次', { n: task.repairs })}</p> : null}
         <TaskNotes title="验收说明" notes={task.reasons} translate />
+        {task.uiChecks?.length ? <TaskNotes title="界面验证" notes={task.uiChecks.map(check =>
+          [t(check.status === 'passed' ? '已验证' : check.status === 'failed' ? '未通过' : '待验证'),
+            check.target, ...check.assertions].join(' · '))}/> : null}
         {task.protectedPaths?.length ? <TaskNotes title="续跑保护" notes={task.protectedPaths} /> : null}
         {task.regressions?.length ? <TaskNotes title="修改前失败，修改后通过" notes={task.regressions} /> : null}
         <TaskNotes title="需要核对" notes={task.warnings} translate />

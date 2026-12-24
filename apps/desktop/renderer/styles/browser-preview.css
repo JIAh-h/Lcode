@@ -1,0 +1,61 @@
+.workspace .mid { position: relative; container: chat-preview / inline-size; }
+.browser-peek {
+  --peek-color: var(--state-running);
+  position: absolute; top: 12px; right: 16px; z-index: 3;
+  width: min(43%, 462px); min-width: 0;
+  background: var(--bg-elevated); color: var(--text-primary);
+  border: 1px solid var(--border-subtle); border-radius: var(--r4);
+  overflow: hidden; box-shadow: var(--sh-modal); font-size: 12px;
+}
+.browser-peek[data-folded=true] {
+  position: static; width: auto; flex: none; align-self: flex-end; margin: 10px 16px 0; box-shadow: var(--sh-1);
+}
+@container chat-preview (min-width: 820px) {
+  .browser-peek[data-folded=false] + .stream { padding-right: calc(min(43%, 462px) + 36px); }
+}
+@container chat-preview (max-width: 819.98px) {
+  .browser-peek[data-folded=false] {
+    position: static; flex: none; display: grid; align-self: center; margin-top: 10px; width: calc(100% - 26px);
+    grid-template-columns: 38% minmax(0,1fr); grid-template-rows: auto auto 2px; box-shadow: var(--sh-1);
+  }
+  .browser-peek header { grid-column: 2; justify-content: space-between; }
+  .browser-peek header code { display: none; }
+  .browser-peek .browser-peek-canvas { grid-area: 1/1/3/2; }
+  .browser-peek .browser-peek-viewport[data-mobile=true] { width: min(52%, 8vh); }
+  .browser-peek footer { grid-column: 2; align-self: start; flex-wrap: wrap; }
+  .browser-peek-track { grid-column: 1/-1; }
+}
+.browser-peek[data-state=passed] { --peek-color: var(--state-success); }
+.browser-peek[data-state=failed] { --peek-color: var(--state-error); }
+.browser-peek[data-state=unverified], .browser-peek[data-state=stopped] { --peek-color: var(--text-secondary); }
+.browser-peek header, .browser-peek footer, .browser-peek button { display: flex; align-items: center; gap: 7px; }
+.browser-peek header { min-height: 39px; padding: 0 8px; }
+.browser-peek button { white-space: nowrap; height: 27px; padding: 0 6px; border-radius: var(--r1); color: inherit; font-size: inherit; }
+.browser-peek button:hover { background: var(--bg-inset); }
+.browser-peek button:focus-visible { outline: 2px solid var(--accent); }
+.browser-peek .browser-peek-stop { color: var(--text-secondary); border: 1px solid var(--border-subtle); }
+.browser-peek-dot { width: 7px; height: 7px; background: var(--peek-color); border-radius: 50%; }
+.browser-peek-steps { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.browser-peek-toggle svg { transform: rotate(-90deg); }
+.browser-peek[data-folded=true] .browser-peek-toggle svg { transform: rotate(90deg); }
+.browser-peek code, .browser-peek footer span:nth-child(2) {
+  flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary);
+}
+.browser-peek code { font-size: 11px; }
+.browser-peek-canvas { display: grid; place-items: center; min-height: 68px; background: var(--bg-inset); color: var(--text-secondary); }
+.browser-peek-viewport { position: relative; width: 100%; overflow: hidden; aspect-ratio: 8 / 5; }
+.browser-peek-viewport[data-mobile=true] { aspect-ratio: 1 / 2; width: min(52%, 20vh); }
+.browser-peek-viewport img { display: block; width: 100%; height: 100%; }
+.browser-peek-pointer { position: absolute; color: var(--accent); pointer-events: none; transition: left .16s ease-out, top .16s ease-out; }
+.browser-peek-pointer svg { position: relative; left: -2px; top: -2px; filter: drop-shadow(0 1px 1px var(--text-muted)); }
+.browser-peek-pointer i { position: absolute; width: 24px; height: 24px; top: -12px; left: -12px; border: 2px solid currentColor; border-radius: 50%; animation: peek-pulse .5s ease-out forwards; }
+@keyframes peek-pulse { from { opacity: .95; transform: scale(.4); } to { opacity: 0; transform: scale(1.35); } }
+.browser-peek footer { padding: 8px 14px; }
+.browser-peek footer span:first-child { color: var(--peek-color); font-weight: 600; }
+.browser-peek footer span:last-child { color: var(--text-secondary); font-size: 11px; }
+.browser-peek-track { height: 2px; background: var(--bg-inset); }
+.browser-peek-track div { height: 100%; background: var(--peek-color); transition: width .18s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .browser-peek-pointer, .browser-peek-track div { transition: none; }
+  .browser-peek-pointer i { animation: none; }
+}

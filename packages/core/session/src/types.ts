@@ -33,6 +33,7 @@ export interface TaskSpec {
 }
 
 export interface TaskReview {
+  readonly uiChecks?: readonly { target: string; status: 'passed' | 'failed' | 'unverified'; assertions: string[] }[]
   readonly regressions?: readonly string[]
   readonly failure?: 'approval' | 'budget' | 'unsafe' | 'stalled' | 'missing' | 'failed' | 'review'
   readonly results?: readonly WorkerAcceptance[]

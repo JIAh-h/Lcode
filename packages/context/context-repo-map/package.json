@@ -1,6 +1,6 @@
 {
   "name": "@lcode/context-repo-map",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "仓库地图上下文",
   "type": "module",
   "private": true,

@@ -2,7 +2,7 @@ import { relative, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { expandHomePath, normalizePath } from '@lcode/util'
 import type { SessionEvent } from '@lcode/session'
-import { isTaskCheckCommand } from '@lcode/session'
+import { isTaskCheckCommand, uiProofsOf, type UiProof } from '@lcode/session'
 
 /** 在宿主提取检查摘要。避免把项目脚本的完整输出写入插件元数据。 */
 export function checkReport(command: string, exitCode: number, stdout: unknown, stderr: unknown) {
@@ -29,9 +29,41 @@ export function pluginChecks(meta: unknown, root?: string) {
     item?.root === root && isTaskCheckCommand(item.command) && Number.isInteger(item.exitCode))
 }
 
+function matchesUiPlan(args: Record<string, unknown>, proof: UiProof) {
+  const { steps, target, mobile = false } = args
+  if (!Array.isArray(steps) || typeof target !== 'string' || mobile !== proof.mobile ||
+      steps.length < proof.entries.length || (proof.status !== 'failed' && steps.length !== proof.entries.length)) return false
+  try {
+    if ((target.startsWith('http://') ? new URL(target).href : target) !== proof.target) return false
+  } catch { return false }
+  return proof.entries.every((e, i) => steps[i]?.op === e.op && (steps[i]?.target ?? '') === e.target)
+}
+
+export function changesUi(entry: UiProof['entries'][number]) {
+  return ['click', 'fill', 'press', 'scroll'].includes(entry.op)
+}
+
+// 每份计划使用新实例。只有重做同一组操作并核对结果，才能消除之前的待验证状态。
+// 输入仅取自已配对的工具调用，用于本次派生，不再写入检查摘要。
+function recordScreen(screens: Map<string, UiProof>, proof: UiProof, args: Record<string, unknown>) {
+  const steps = Array.isArray(args.steps) ? args.steps : []
+  const actions = proof.entries.filter(changesUi).map(e => [e.op, e.target, steps[e.step - 1]?.value])
+  const scenario = [proof.target, proof.mobile, actions]
+  const pending = JSON.stringify(scenario)
+  if (proof.status === 'unverified') {
+    screens.set(pending, proof)
+    return
+  }
+  screens.delete(pending)
+  const assertions = proof.entries.filter(e => e.op === 'assert').map(e => e.target)
+  screens.set(JSON.stringify([...scenario, assertions]), proof)
+}
+
 /** 仅从传入的原始工具结果取证。回合切换和后续文件变更会使旧测试失效。 */
 export function collectArtifacts(events: readonly SessionEvent[], tests?: ReadonlySet<string>, root?: string) {
-  const calls = new Map<string, { name: string; args: Record<string, unknown>; revision: number }>()
+  const calls = new Map<string, { name: string; args: Record<string, unknown>; revision: number; turn: number; step: number }>()
+  const screens = new Map<string, UiProof>()
+  let uiAttempted = false
   const changed = new Set<string>()
   const accessed = new Set<string>()
   const reads = new Set<string>()
@@ -44,6 +76,7 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
     revision++
     commands.clear()
     suites.clear()
+    screens.clear()
   }
   let scopeUncertain = false
   let unsafeRetry = false
@@ -80,14 +113,19 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
       const { name, callId } = event.data
       const args = parseRecord(event.data.arguments)
       if (!['read', 'glob', 'grep', 'write', 'edit', 'delete', 'todo_write', 'plugin_search', 'plugin_query'].includes(name)) scopeUncertain = true
-      if (name === 'plugin_call') invalidate()
+      if (name === 'ui_test') {
+        uiAttempted = true
+        // 原生程序以当前用户身份启动，可能改变仓库。其前的命令检查需要重跑。
+        if (typeof args.target !== 'string' || !args.target.startsWith('http://')) invalidate()
+      }
+      else if (name === 'plugin_call') invalidate()
       else if (!['read', 'glob', 'grep', 'write', 'edit', 'shell', 'todo_write', 'plugin_search', 'plugin_query'].includes(name) ||
           (name === 'shell' && tests && !tests.has(args.command as string))) {
         invalidate()
         unsafeRetry = true
       }
       if (name === 'write' || name === 'edit') invalidate()
-      calls.set(callId, { name, args, revision })
+      calls.set(callId, { name, args, revision, turn: event.data.turn, step: event.data.step })
       if (name === 'shell' && typeof args.command === 'string') {
         if (args.command === 'npm test') {
           npmMissing = false
@@ -109,10 +147,21 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
         else unsafeRetry = true
         failedToolCalls++
       }
-      if ((name === 'plugin_call' || name === 'shell') && call.revision !== revision) continue
+      if ((name === 'plugin_call' || name === 'shell' || name === 'ui_test') && call.revision !== revision) continue
+      if ((name === 'ui_test' || name === 'plugin_call') && !failed && root &&
+          call.turn === event.data.turn && call.step === event.data.step) {
+        for (const proof of uiProofsOf(event.data.meta)) {
+          if (proof.root !== root || (name === 'ui_test' && !matchesUiPlan(args, proof))) {
+            unsafeRetry = true
+            continue
+          }
+          uiAttempted = true
+          recordScreen(screens, proof, args)
+        }
+      }
       if (name === 'plugin_call' && !failed) {
         const verified = pluginChecks(event.data.meta, root)
-        if (!verified.length) unsafeRetry = true
+        if (!verified.length && !screens.size) unsafeRetry = true
         for (const item of verified) {
           record(item.command, item.exitCode, item.report)
         }
@@ -160,6 +209,7 @@ export function collectArtifacts(events: readonly SessionEvent[], tests?: Readon
   }
   const regressions = [...beforeEdit].filter(cmd => commands.get(cmd) === 'passed')
   return { artifacts, evidence: { changedPaths: artifacts.changedPaths, accessed, reads, commands, suites, regressions,
+    uiAttempted, screens: [...screens.values()],
     scopeUncertain: scopeUncertain || calls.size > 0, directTestAfterMissingNpm: npmMissing && directTestAfterMissingNpm,
     requiresReview: unsafeRetry || calls.size > 0, unsafeRetry: unsafeRetry || readFailure || calls.size > 0 } }
 }

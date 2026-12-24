@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tool-web",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "网页工具消费包（web_fetch/web_search，21 §3.9）",
   "type": "module",
   "private": true,

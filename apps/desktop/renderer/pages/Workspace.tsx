@@ -1,4 +1,5 @@
 import { StudioSlotView } from '../components/Studio.tsx'
+import { BrowserPreview } from '../components/BrowserPreview.tsx'
 import { Glyph } from '../components/WorkspaceArt.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -828,6 +829,9 @@ export function WorkspacePage() {
       </div>
       <div className="wsrow">
         <div className="mid">
+          <BrowserPreview key={sessionId} sessionId={sessionId} stop={() => {
+            void agentBridge()?.cancel(sessionId).catch(() => toast(t('暂停失败')))
+          }}/>
           <div className="stream">
             <div className="col">
               <StudioSlotView slot="conversation.top" />

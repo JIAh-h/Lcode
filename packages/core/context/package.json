@@ -1,6 +1,6 @@
 {
   "name": "@lcode/context",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Lcode 内核层：Context / Service / Event / Effect（文档 05 L1、07 四核心概念）",
   "type": "module",
   "private": true,

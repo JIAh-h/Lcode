@@ -34,6 +34,80 @@ const progress = () => deriveTaskProgress(session.events())
 const end = (reason: 'completed' | 'cancelled' = 'completed') => session.append({ type: 'turn/end', data: { turn, reason } })
 
 describe('显式任务的执行边界', () => {
+  it('仅接受当前轮宿主断言，后续编辑、错误目标和插件自述均不能证明界面通过', async () => {
+    const target = 'http://localhost:4000/'
+    for (const variant of ['passed','failed','observe','stale','wrong','text','label','viewport','plan','changed','untrusted']) {
+      const p = await start('验证页面 ' + target + (variant === 'viewport' ? ' 在窄屏' : '') + ' 是否显示「已保存」','normal',true)
+      const step = variant === 'observe' ? { op:'observe' } : { op:'assert', target:variant === 'label' ? '其他内容' : '已保存' }
+      const more = variant === 'changed' ? [{op:'click', target:'重置'}, {op:'assert',target:'其他内容'}] : []
+      const args = JSON.stringify({target, steps:[variant === 'plan' ? {op:'observe'} : step, ...more]})
+      p!.beforeTool?.({name:'ui_test',arguments:args,callId:'u'})
+      session.append({ type:'tool/call',data:{turn,step:1,callId:'u',name:'ui_test',arguments:args} })
+      const entry = {step:1,elapsed:20,op:step.op,target:step.target ?? '',ok:variant!=='failed'}
+      const uiProofs = [{root:variant === 'untrusted' ? 'elsewhere' : root,target:variant==='wrong'?target+'other':target,mobile:false,
+        status:variant==='failed'?'failed':variant==='observe'?'unverified':'passed',
+        entries:[entry,...more.map((item,i)=>({...item,step:i+2,elapsed:1,ok:true}))]}]
+      session.append({type:'tool/result', data:{turn,step:1,meta:variant==='text'?{}:{uiProofs},
+        message:{role:'user',toolCallId:'u',isError:false,content:JSON.stringify({uiProofs})}}})
+      if (variant==='stale') session.append({type:'tool/call',data:{turn,step:2,callId:'w',name:'edit',arguments:'{}'}})
+      expect(await p!.requestNextStep(2)).toBe(false)
+      expect(progress()?.status, variant).toBe(variant==='passed'?'passed':variant==='failed'?'failed':'unverified')
+      end()
+    }
+  })
+  it('按目标、宽窄视口和动作顺序独立核对，不能用一个页面的成功代替另一个', async () => {
+    const url = 'http://localhost:4100/'
+    const exe = 'build/demo.exe'
+    async function review(goal: string, ...plans: {target:string; mobile?:boolean; raw?:string; pending?:boolean; missing?:boolean;
+      action?:'click'|'observe'|'recheck'; plugin?:boolean; input?:string}[]) {
+      const policy = await start('验证界面 ' + goal, 'normal', true)
+      for (const [i, plan] of plans.entries()) {
+        const {target,mobile=false,pending} = plan
+        const change = plan.input ? {op:'fill',target:'Name',value:plan.input} : {op:'click',target:'Reset'}
+        const check = {op:'assert',target:'Ready'}
+        const steps = plan.action === 'click' ? [change] : plan.action === 'observe' ? [{op:'observe'}]
+          : plan.action === 'recheck' ? [change,check] : pending ? [check,change] : [check]
+        const args = plan.plugin ? '{}' : JSON.stringify({target:plan.raw ?? target,mobile,steps:plan.missing?[]:steps})
+        const callId = 'screen'+i
+        const coords = {turn,step:i+1}
+        session.append({type:'tool/call',data:{...coords,callId,name:plan.plugin?'plugin_call':'ui_test',arguments:args}})
+        const entries = steps.map((s,j)=>({op:s.op,target:'target' in s?s.target:'',ok:true,elapsed:20,step:j+1}))
+        const uiProofs = [{root,target,mobile,status:steps.at(-1)?.op === 'assert'?'passed':'unverified',entries}]
+        session.append({type:'tool/result',data:{...coords,meta:{uiProofs},
+          message:{role:'user',content:'',toolCallId:callId,isError:false}}})
+      }
+      expect(await policy!.requestNextStep(4)).toBe(false)
+      const result = progress()
+      end()
+      return result
+    }
+    expect((await review('显示「Ready」',{target:url}))?.status).toBe('passed')
+    expect((await review('宽屏和窄屏',{target:url},{target:url,mobile:true}))?.status).toBe('passed')
+    expect((await review('宽屏',{target:url,mobile:true}))?.status).toBe('unverified')
+    expect((await review('build\\demo.exe',{target:exe}))?.status).toBe('passed')
+    expect((await review('other.exe',{target:exe}))?.status).toBe('unverified')
+    expect((await review(url.slice(0,-1),{target:url}))?.status).toBe('passed')
+    expect((await review(url,{target:url,missing:true}))?.status).toBe('unverified')
+    expect((await review(url,{target:url,raw:'http://!%'}))?.status).toBe('unverified')
+    expect((await review(url,{target:url},{target:url,mobile:true,pending:true}))?.status).toBe('unverified')
+    const reset = {target:url,action:'click'} as const
+    const observe = {target:url,action:'observe'} as const
+    const recheck = {target:url,action:'recheck'} as const
+    expect((await review(url,{target:url},reset))?.status).toBe('unverified')
+    expect((await review(url,{target:url},observe))?.status).toBe('passed')
+    expect((await review(url,{target:url},reset,observe))?.status).toBe('unverified')
+    expect((await review(url,reset,{target:url}))?.status).toBe('unverified')
+    expect((await review(url,reset,{...recheck,mobile:true}))?.status).toBe('unverified')
+    expect((await review(url,{...reset,input:'A'},{...recheck,input:'B'}))?.status).toBe('unverified')
+    expect((await review(url,{...recheck,plugin:true}))?.status).toBe('passed')
+    expect((await review(url,reset,recheck))?.status).toBe('passed')
+  })
+  it('界面指令先遵守只读限制并区分咨询', () => {
+    expect(intent('验证页面是否显示已保存')).toBe('work')
+    expect(intent('通过验收插件验证网页')).toBe('work')
+    expect(intent('验证页面是否可行？')).toBe('consult')
+    expect(intent('检查网页，只读分析')).toBe('read')
+  })
   it('可信项目续跑对比写入摘要和未改目标，保护用户改动直到重新读取并精确编辑', async () => {
     await writeFile(join(root, 'same.ts'), '相同')
     await start('/task 修复\n/changed a.ts\n/changed b.ts\n/changed same.ts', 'normal', true)

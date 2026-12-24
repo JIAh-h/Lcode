@@ -35,6 +35,8 @@ import { createApprovalService } from "@lcode/approval";
 import { initLogger, log } from "./logger.ts";
 import { initAutoUpdate, registerUpdateIpc } from "./updater.ts";
 import { hideToTray, installAutomation, stopAutomation } from './automation.ts'
+import { browserDriver } from './ui-browser.ts'
+import { windowsDriver, type Image as UiImage } from '@lcode/tool-ui'
 import { createWebFetcher } from "@lcode/web-fetch";
 import {
   createTavilySearchBackend,
@@ -243,6 +245,7 @@ async function nativeCloseDecision(
   return "cancel";
 }
 
+let uiPreviewWindow: BrowserWindow | undefined
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     show: !process.argv.includes('--automation-tray'),
@@ -385,6 +388,8 @@ function createMainWindow(): BrowserWindow {
       if (isToggle) win.webContents.toggleDevTools();
     });
   }
+  uiPreviewWindow = win
+  win.once('closed', () => { if (uiPreviewWindow === win) uiPreviewWindow = undefined })
   return win;
 }
 
@@ -1300,7 +1305,20 @@ async function agentRuntime(): Promise<AgentRuntime> {
           ? Math.min(10, Math.max(1, Math.floor(raw)))
           : 5;
       };
+      const save = (png: Buffer): UiImage => {
+        if (png.length > 8 * 1024 * 1024) throw Error('截图超过 8 MiB')
+        const image = putAttachment({ home: feature.services.home, mediaType: 'image/png', data: png.toString('base64') })
+        return { type: 'image-ref', ...image, mediaType: 'image/png' }
+      }
       return createAgentRuntime({
+        uiDrivers: {
+          browser: browserDriver(save, preview => {
+            const win = uiPreviewWindow
+            if (win && !win.isDestroyed()) win.webContents.send('lcode:ui.preview', preview)
+          }),
+          ...(process.platform === 'win32' ? { windows: (plan, signal) =>
+            windowsDriver(feature.services.ctx.get('subprocess'), save)(plan, signal) } : {}),
+        },
         services: feature.services,
         confirmPlugin: async ref => confirmPluginActivation(await agentRuntime(), ref),
         confirmLegacyCheck: async label => (await dialog.showMessageBox({ type: 'warning', title: '验证旧版插件',
@@ -1878,7 +1896,7 @@ ipcMain.handle('lcode:plugins.inspect', async () => (await agentRuntime()).plugi
  */
 const DISABLED_BUNDLES_KEY = 'plugins.disabled';
 // MCP 管理页依赖常驻的 mcp 服务，核心装配项也必须始终存在。
-const optionalBundles = new Set(['web-provider', 'lsp-provider']);
+const optionalBundles = new Set(['web-provider', 'lsp-provider', 'ui-provider']);
 
 ipcMain.handle('lcode:plugins.disabled.list', async () => {
   const rt = await agentRuntime();

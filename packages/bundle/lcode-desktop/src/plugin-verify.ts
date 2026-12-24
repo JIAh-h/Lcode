@@ -115,7 +115,8 @@ export async function verifyPluginInSandbox(input: {
         }
         for (const action of studio.actions ?? []) {
           const output = await host.invoke(installed, action.mode, action.name, '', exampleUsage,
-            async effect => effect.op === 'git' ? { count: 1, summary: 'fixture.ts' } : effect.op === 'check' ? fixture : 'fixture',
+            async effect => effect.op === 'ui' ? { status: 'unverified', items: [], issues: ['仅模拟界面请求'] }
+              : effect.op === 'git' ? { count: 1, summary: 'fixture.ts' } : effect.op === 'check' ? fixture : 'fixture',
             new AbortController().signal)
           simulatedServices.push(...host.services(installed).last ?? [])
           record('agent/' + action.name, output)

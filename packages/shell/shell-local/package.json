@@ -1,6 +1,6 @@
 {
   "name": "@lcode/shell-local",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "本机 shell 实现（批次⑤）",
   "type": "module",
   "private": true,

@@ -1,4 +1,5 @@
 import type { ToolDefinition, ToolExecution } from '@lcode/tools'
+import type { JsonValue } from '@lcode/util'
 
 type Action = { unavailable?: string; id: string; version: string; name: string; description: string; mode: 'query' | 'check' }
 type Request = Action & { input: string; sessionId: string; callId: string; signal: AbortSignal; execution: ToolExecution | undefined }
@@ -6,18 +7,18 @@ type Request = Action & { input: string; sessionId: string; callId: string; sign
 /** 工具定义保持固定。只在调用时查询当前激活版本，避免把插件列表放进模型前缀。 */
 export function studioTools(deps: {
   list(): Action[]
-  run(request: Request): Promise<{ text: string; checks: { command: string; root: string; exitCode: number }[] }>
+  run(request: Request): Promise<{ text: string; checks: { command: string; root: string; exitCode: number }[]; uiProofs?: JsonValue[] }>
 }): ToolDefinition[] {
   const invoke = (mode: Action['mode']): ToolDefinition => ({
     name: mode === 'query' ? 'plugin_query' : 'plugin_call',
     description: mode === 'query'
       ? '调用 plugin_search 返回的 query 动作，仅计算查询结果，禁止外部操作。'
-      : '调用 plugin_search 返回的 check 动作。项目读取和命令需逐次确认。仅 checks 是宿主实测，插件文本不能证明成功。',
+      : '调用 plugin_search 返回的 check 动作。项目读取、命令和界面操作需逐次确认。仅 checks 和 uiProofs 是宿主实测，插件文本不能证明成功。',
     inputSchema: {
       type: 'object', required: ['id', 'version', 'name'],
       properties: { id: { type: 'string' }, version: { type: 'string' }, name: { type: 'string' }, input: { type: 'string' } },
     },
-    effect: mode === 'query' ? 'read' : 'check',
+    effect: mode === 'query' ? 'read' : 'external',
     timeoutMs: 300_000,
     describeAction: args => {
       const a = args as Partial<Action>
@@ -30,10 +31,13 @@ export function studioTools(deps: {
       const action = deps.list().find(a => a.id === id && a.version === version && a.name === name && a.mode === mode)
       if (!action) throw Error('动作未声明、已停用或版本不匹配，请重新查询')
       if (action.unavailable) throw Error(action.unavailable)
-      const { text, checks } = await deps.run({ ...action, input, sessionId, callId: call.callId, signal: opts.signal, execution: opts.execution })
-      return { ...action, text, checks }
+      const result = await deps.run({ ...action, input, sessionId, callId: call.callId, signal: opts.signal, execution: opts.execution })
+      return { ...action, ...result }
     },
-    presentationMeta: (_, result) => ({ pluginChecks: (result as { checks: { command: string; root: string; exitCode: number }[] }).checks }),
+    presentationMeta: (_, result) => {
+      const { checks, uiProofs } = result as { checks: JsonValue; uiProofs?: JsonValue[] }
+      return { pluginChecks: checks, ...(uiProofs ? { uiProofs } : {}) }
+    },
   })
   return [{
     name: 'plugin_search', effect: 'read',

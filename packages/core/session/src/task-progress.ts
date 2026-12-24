@@ -62,7 +62,8 @@ export function deriveTaskProgress(log: readonly SessionEvent[]): TaskProgress |
         const declared = checks.some(check => check.kind === 'commandSucceeded' && check.command === command)
         phase = declared || isTaskCheckCommand(command)
           ? 'verifying' : 'executing'
-      } else if (['write', 'edit', 'delete'].includes(event.data.name)) phase = 'executing'
+      } else if (event.data.name === 'ui_test') phase = 'verifying'
+      else if (['write', 'edit', 'delete'].includes(event.data.name)) phase = 'executing'
     }
     if (event.type === 'user/message') warnings.push('本轮收到补充要求，请核对原有验收条件是否仍然适用')
     if (event.type === 'todo/write') {
@@ -83,6 +84,7 @@ export function deriveTaskProgress(log: readonly SessionEvent[]): TaskProgress |
     ...(deliverables ? { deliverables } : {}),
     ...(task.data.protectedPaths?.length ? { protectedPaths: task.data.protectedPaths } : {}),
     ...(review?.regressions ? { regressions: review.regressions } : {}),
+    ...(review?.uiChecks ? { uiChecks: review.uiChecks } : {}),
     ...(task.data.deliverablePlan ? { deliverablePlan: task.data.deliverablePlan } : {}),
     ...(suggestions ? { suggestions } : {}),
     ...(budget ? { budget } : {}),

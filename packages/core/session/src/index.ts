@@ -1,3 +1,4 @@
+export { uiProofsOf, type UiProof, type UiEntry } from './ui-proof.ts'
 export type {
   TaskSpec,
   TaskReview,

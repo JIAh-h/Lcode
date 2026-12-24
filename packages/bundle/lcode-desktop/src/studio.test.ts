@@ -23,6 +23,7 @@ beforeEach(async () => {
   approve.mockReset().mockResolvedValue(true)
   allowAction.mockReset().mockResolvedValue('allowed-once')
   rt = await createAgentRuntime({
+    uiDrivers: { browser: async () => ({ step: async () => ({items:['Test'],match:true}), close: async () => {} }) },
     approval: createApprovalService({ channel: { ask: allowAction } }),
     home, builtinSkillsDir: join(templates, '../..'), confirmPlugin: approve,
     web: { fetch: async () => { throw Error('测试中禁止外部请求') }, search: async () => { throw Error('测试中禁止外部搜索') } },
@@ -55,6 +56,32 @@ describe('创造模式 SDK 2', () => {
     }, { signal: new AbortController().signal, scope: { sessionId: session_id, agentId: session_id } })
   }
 
+  it('停用内置界面验证后桌面工具和插件都没有驱动', async () => {
+    expect(rt.ctx.has('uiRunner')).toBe(true)
+    await rt.services.settings.setByKey('plugins.disabled', ['ui-provider'])
+    await rt.dispose()
+    rt = await createAgentRuntime({ home, uiDrivers: { browser: async () => { throw Error('不应启动') } } })
+    expect(rt.ctx.has('uiRunner')).toBe(false)
+    expect(rt.ctx.get('tools').schemas().some(tool => tool.name === 'ui_test')).toBe(false)
+  })
+  it('直接调用与 SDK 2 界面计划共用授权和宿主证据，拒绝只读和未信任项目', async () => {
+    const invoke = await conversation()
+    const input = {target:'http://127.0.0.1:5173/',steps:[{op:'assert',target:'Test'}]}
+    expect((await invoke('ui_test',input)).ok).toBe(false)
+    rt.ctx.get('workspaceTrust').setTrusted(home,true)
+    allowAction.mockResolvedValueOnce('rejected')
+    expect((await invoke('ui_test',input)).ok).toBe(false)
+    expect((await invoke('ui_test',input)).meta).toMatchObject({uiProofs:[{status:'passed'}]})
+    const actions = [{ name: 'view', description: '复查', mode: 'check' }]
+    const source = 'function* action(ctx){const r=yield {op:"ui",value:ctx.input};return r.status}'
+    const plugin = await draft('1.0.0', source, { sdk: 2, grants:['ui'], actions }, {})
+    await rt.plugins.activate(plugin)
+    const args = { ...ref,name:'view',input:JSON.stringify(input) }
+    expect((await invoke('plugin_call',args)).meta).toMatchObject({uiProofs:[{status:'passed'}]})
+    await rt.ctx.get('permissionPresets').set('只读')
+    expect((await invoke('ui_test',input)).ok).toBe(false)
+    expect((await invoke('plugin_call',args)).ok).toBe(false)
+  })
   it('只查到当前版本显式公开的动作，停用后旧调用失效', async () => {
     const invoke = await conversation()
     const usage = await rt.plugins.installLocal(join(templates, 'studio-usage'))
@@ -219,16 +246,17 @@ describe('创造模式 SDK 2', () => {
     expect(rt.plugins.list()).toEqual([])
   })
 
-  it('真实工具按会话工作区发现、试用和安装，拒绝后不启动', async () => {
-    const { session_id } = await rt.sessions.create({ cwd: normalizePath(templates) })
-    await rt.ctx.get('permissionPresets').set('完全访问')
-    const invoke = async (name: string, args: Record<string, unknown>) => {
-      const result = await rt.ctx.get('tools').execute({ name, arguments: JSON.stringify(args), callId: name }, {
-        signal: new AbortController().signal, scope: { sessionId: session_id, agentId: session_id },
-      })
+  async function templateTools() {
+    const execute = await conversation(normalizePath(templates))
+    return async (name: string, args: Record<string, unknown>) => {
+      const result = await execute(name, args)
       expect(result.ok, JSON.stringify(result)).toBe(true)
       return result.value
     }
+  }
+
+  it('真实工具按会话工作区发现、试用和安装，拒绝后不启动', async () => {
+    const invoke = await templateTools()
     const catalog = await invoke('plugin_inspect', {})
     expect(catalog).toMatchObject({
       product: product.version, sdk: 2,
@@ -239,24 +267,32 @@ describe('创造模式 SDK 2', () => {
     expect(catalog).toMatchObject({ contract: { binding: expect.stringContaining('选择框'), check: expect.stringContaining('status') } })
     expect(await invoke('plugin_inspect', { example: 'checks' })).toMatchObject({ template: { 'index.js': expect.stringContaining('function* action') } })
     expect(await invoke('plugin_verify', { path: 'studio-checks' })).toMatchObject({ passed: true, simulatedActions: ['conversation.top/run', 'agent/run'] })
-    expect(await invoke('plugin_verify', { path: 'studio-release' })).toMatchObject({ passed: false, problems: [expect.stringContaining('缺少提供方')] })
-    expect(await invoke('plugin_verify', { path: 'studio-release', providers: ['studio-project', 'studio-git', 'studio-github'] }))
-      .toMatchObject({ passed: true, simulatedServices: [expect.stringContaining('git.changes'), expect.stringContaining('project.checks'),
-        expect.stringContaining('hosting.release')] })
-    for (const [checkScenario, summary] of [['passed', '测试通过'], ['empty', '未发现有效测试'], ['failed', '测试失败']] as const) {
-      const simulation = await invoke('plugin_verify', { path: 'studio-release', checkScenario,
-        providers: ['studio-git', 'studio-project', 'studio-gitlab'] })
-      expect(simulation).toMatchObject({ passed: true, checkScenario, simulatedOutputs: [
-        { action: 'conversation.top/draft', text: expect.stringContaining(summary) },
-        { action: 'agent/draft', text: expect.stringContaining(summary) },
-      ] })
-    }
     approve.mockResolvedValueOnce(false)
     expect(await invoke('plugin_install', { path: 'studio-checks' })).toMatchObject({ enabled: false })
     expect(rt.plugins.studio.list()).toHaveLength(0)
     expect(await invoke('plugin_install', { path: 'studio-wallpaper' })).toMatchObject({ enabled: true })
     expect(rt.plugins.studio.list()).toHaveLength(1)
   })
+
+  it('发布插件自检报告缺少的服务，补全提供方后验证调用链', async () => {
+    const invoke = await templateTools()
+    expect(await invoke('plugin_verify', { path: 'studio-release' })).toMatchObject({ passed: false, problems: [expect.stringContaining('缺少提供方')] })
+    expect(await invoke('plugin_verify', { path: 'studio-release', providers: ['studio-project', 'studio-git', 'studio-github'] }))
+      .toMatchObject({ passed: true, simulatedServices: [expect.stringContaining('git.changes'), expect.stringContaining('project.checks'),
+        expect.stringContaining('hosting.release')] })
+  })
+
+  it.each([['passed', '测试通过'], ['empty', '未发现有效测试'], ['failed', '测试失败']])(
+    '发布插件自检在两个入口一致展示 %s 结果', async (checkScenario, summary) => {
+      const invoke = await templateTools()
+      const simulation = await invoke('plugin_verify', { path: 'studio-release', checkScenario,
+        providers: ['studio-git', 'studio-project', 'studio-gitlab'] })
+      expect(simulation).toMatchObject({ passed: true, checkScenario, simulatedOutputs: [
+        { action: 'conversation.top/draft', text: expect.stringContaining(summary) },
+        { action: 'agent/draft', text: expect.stringContaining(summary) },
+      ] })
+    },
+  )
 
   it('自检覆盖选取媒体后的视图，拒绝将背景放进控件数组', async () => {
     await draft('1.0.0', `function render(ctx) {

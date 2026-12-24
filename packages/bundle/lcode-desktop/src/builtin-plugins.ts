@@ -219,6 +219,10 @@ const GLOBAL_PLUGINS: Readonly<Record<string, { readonly name: string; readonly 
     name: '会话编排主干',
     description: '轮次装配、技能注入与宿主补充上下文。',
   },
+  'ui-provider': {
+    name: '界面验证',
+    description: '逐次确认后在独立实例中检查本地页面或可信 Windows 测试程序。',
+  },
   'web-provider': {
     name: 'Web 能力',
     description: '显式配置后才加入组合的网页抓取与搜索工具。',

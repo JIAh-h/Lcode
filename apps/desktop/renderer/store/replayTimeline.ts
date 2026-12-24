@@ -1,4 +1,5 @@
 import type { ContentBlock, SessionEvent } from '@lcode/session'
+import { uiProofsOf, type UiProof } from '@lcode/session'
 import { t } from '../i18n/index.ts'
 
 export const lanes = ['input', 'model', 'tool'] as const
@@ -65,7 +66,7 @@ export function compact(text: string) {
 function argumentPreview(raw: string) {
   try {
     const obj = JSON.parse(raw) as Record<string, unknown> | null
-    for (const key of ['command', 'file_path', 'path', 'query', 'pattern', 'description', 'url']) {
+    for (const key of ['command', 'file_path', 'path', 'query', 'pattern', 'description', 'url', 'target']) {
       const value = obj?.[key]
       if (typeof value === 'string' && value.trim()) return value
     }
@@ -163,7 +164,8 @@ export function projectTrace(events: readonly SessionEvent[]): TraceTurn[] {
           tool.result = event
           tool.end = event.time
           tool.output = contentText(event.data.message.content)
-          tool.failed = event.data.message.isError || !!event.data.error
+          tool.failed = event.data.message.isError || !!event.data.error ||
+            uiProofsOf(event.data.meta).some(p => p.status === 'failed')
         }
         break
       }
@@ -189,7 +191,20 @@ export function matches(row: TraceRow, filter: Filter, query: string) {
   return row.kind === 'model' && includes(row.request?.data.header.model ?? '')
 }
 
+export const uiOp: Record<string,string> = {
+  observe: '观察界面', click: '点击控件', fill: '填写内容', press: '键盘输入',
+  scroll: '滚动页面', wait: '等待出现', assert: '核对内容', screenshot: '界面截图',
+}
+
+export function uiSummary(proof: UiProof) {
+  const status = t(proof.status === 'passed' ? '已验证' : proof.status === 'failed' ? '未通过' : '待验证')
+  const checks = proof.entries.filter(e => e.op === 'assert' || !e.ok).map(e => e.target).filter(Boolean)
+  return [status, proof.target, proof.mobile ? t('窄屏') : '', checks.join('、')].filter(Boolean).join(' · ')
+}
+
 export function outputPreview(row: ToolRow) {
+  const [proof] = uiProofsOf(row.result?.data.meta)
+  if (proof && ['ui_test','plugin_call'].includes(row.call.data.name)) return uiSummary(proof)
   const text = row.output.trimStart()
   if (text.startsWith('{') && text.length < 100_000) {
     try {

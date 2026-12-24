@@ -1,6 +1,6 @@
 {
   "name": "@lcode/tool-todo",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "todo_write 工具消费包（21 §3.8）",
   "type": "module",
   "private": true,

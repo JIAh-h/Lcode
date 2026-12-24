@@ -1,6 +1,6 @@
 {
   "name": "@lcode/web-search",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "网页搜索实现",
   "type": "module",
   "private": true,
