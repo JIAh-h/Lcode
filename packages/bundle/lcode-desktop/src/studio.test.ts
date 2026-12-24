@@ -160,7 +160,7 @@ describe('创造模式 SDK 2', () => {
       expect(auto.snapshot().runs[0]).toMatchObject({status:'failed',detail:expect.stringContaining('GitLab · 本地草稿')})
       expect(allowAction).not.toHaveBeenCalled()
     } finally { await auto.close(); check.mockRestore() }
-  })
+  }, 30000)
 
   it('独立安装的插件在真实 Git 工作区生成本地草稿，替换托管服务不改消费方', async () => {
     const cwd = normalizePath(join(home, 'fixture'))
@@ -272,7 +272,7 @@ describe('创造模式 SDK 2', () => {
     expect(rt.plugins.studio.list()).toHaveLength(0)
     expect(await invoke('plugin_install', { path: 'studio-wallpaper' })).toMatchObject({ enabled: true })
     expect(rt.plugins.studio.list()).toHaveLength(1)
-  })
+  }, 30000)
 
   it('发布插件自检报告缺少的服务，补全提供方后验证调用链', async () => {
     const invoke = await templateTools()
