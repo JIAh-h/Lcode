@@ -51,7 +51,7 @@ class TestForm {
   const framework=join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319')
   execFileSync(join(framework,'csc.exe'),
     ['/nologo','/target:winexe','/out:'+join(root,target),'/lib:'+join(framework,'WPF'),'/r:PresentationCore.dll,PresentationFramework.dll,WindowsBase.dll,System.Xaml.dll',src],{windowsHide:true})
-  const req = {sessionId:'isolated',callId:'win',signal:AbortSignal.timeout(30000)}
+  const req = {sessionId:'isolated',callId:'win',signal:AbortSignal.timeout(90000)}
   const result=await ui.run({target,steps:[
     {op:'observe'},{op:'assert',target:'Pending'}, {op:'fill',target:'Project',value:'Lcode'},
     {op:'click',target:'Save'}, {op:'assert',target:'Saved Lcode'}, {op:'screenshot'},

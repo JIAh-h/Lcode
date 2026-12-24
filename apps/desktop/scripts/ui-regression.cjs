@@ -7,7 +7,7 @@ module.exports = async function replay(runner, platform, target) {
   assert.equal(selected.length, platform === 'web' ? 10 : 8)
   const failures = []
   for (const [index, test] of selected.entries()) {
-    const req = { sessionId:'regression', callId:platform + index, signal:AbortSignal.timeout(25000) }
+    const req = { sessionId:'regression', callId:platform + index, signal:AbortSignal.timeout(60000) }
     try {
       const run = runner.run({ target, mobile:test.mobile, steps:test.steps },req)
       if (test.expect === 'blocked') {

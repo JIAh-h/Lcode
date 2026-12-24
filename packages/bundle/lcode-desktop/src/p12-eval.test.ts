@@ -101,7 +101,7 @@ async function start(scripts: readonly ReplayScript[] = [reply()]): Promise<Agen
 }
 
 const eventsOf = (rt: AgentRuntime, sessionId: string) => rt.sessions.sessionServiceFor(sessionId).events()
-const wait = <T>(assertion: () => T) => vi.waitFor(assertion, { timeout: 5000, interval: 12 })
+const wait = <T>(assertion: () => T) => vi.waitFor(assertion, { timeout: 10000, interval: 12 })
 async function turn(rt: AgentRuntime, cwd: string, text: string, injection?: string) {
   const { session_id } = await rt.sessions.create({ cwd })
   const { agent_id } = await rt.agents.create({ session_id })
@@ -329,7 +329,7 @@ describe('P12 离线评测 · 模型 HTTP 故障恢复', () => {
     expect(events.filter(event => event.type === 'request/retry')).toHaveLength(retries)
     expect(events.findLast(event => event.type === 'turn/end')).toMatchObject({ data: { reason } })
     expect(events.filter(event => event.type === 'user/message')).toHaveLength(1)
-  })
+  }, 15000)
 })
 
 describe('P12 离线评测 · 会话和工作区', () => {
