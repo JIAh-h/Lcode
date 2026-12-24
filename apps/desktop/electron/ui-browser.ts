@@ -92,19 +92,6 @@ export function browserDriver(save: (png: Buffer) => Image, preview?: (frame: Br
     profile.setPermissionCheckHandler(() => false)
     profile.setPermissionRequestHandler((_wc, _p, answer) => answer(false))
     profile.on('will-download', e => e.preventDefault())
-    profile.webRequest.onBeforeRequest((r, done) => {
-      const cancel = signal.aborted || !allowed(r.url) || r.resourceType === 'subFrame'
-      if (cancel && !signal.aborted) report('已阻止非授权请求')
-      done({ cancel })
-    })
-    profile.webRequest.onHeadersReceived((r, done) => {
-      const headers = { ...r.responseHeaders }
-      const key = Object.keys(headers).find(k => k.toLowerCase() === 'content-security-policy') ?? 'Content-Security-Policy'
-      headers[key] = [...(headers[key] ?? []), "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; worker-src 'none'; form-action 'self'; base-uri 'self'"]
-      done({ responseHeaders: headers })
-    })
-    profile.webRequest.onCompleted(r => { if (r.statusCode >= 400) report('HTTP ' + r.statusCode + ' · ' + r.resourceType) })
-    profile.webRequest.onErrorOccurred(r => { if (r.error !== 'net::ERR_ABORTED') report('请求失败 · ' + r.resourceType) })
     await profile.setProxy({ mode: 'direct' })
     signal.throwIfAborted()
     const view = new WebContentsView({ webPreferences: { session: profile, sandbox: true, contextIsolation: true,
@@ -120,6 +107,7 @@ export function browserDriver(save: (png: Buffer) => Image, preview?: (frame: Br
     wc.on('login', (event, _details, _auth, callback) => { event.preventDefault(); callback() })
     wc.on('console-message', (_e, level) => { if (level >= 3) report('页面控制台错误') })
     const stop = () => {
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach()
       if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false })
       if (!owner.isDestroyed()) owner.destroy()
     }
@@ -161,6 +149,28 @@ export function browserDriver(save: (png: Buffer) => Image, preview?: (frame: Br
     }
     try {
       signal.throwIfAborted()
+      // Initialize the renderer before attaching Electron's debugger (attaching earlier crashes Electron 33),
+      // and override device metrics so Windows screen clamping (e.g. 1024x720 on CI) cannot shrink the viewport.
+      await wc.loadURL('about:blank')
+      signal.throwIfAborted()
+      wc.debugger.attach('1.3')
+      await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+        width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false,
+      })
+      signal.throwIfAborted()
+      profile.webRequest.onBeforeRequest((r, done) => {
+        const cancel = signal.aborted || !allowed(r.url) || r.resourceType === 'subFrame'
+        if (cancel && !signal.aborted) report('已阻止非授权请求')
+        done({ cancel })
+      })
+      profile.webRequest.onHeadersReceived((r, done) => {
+        const headers = { ...r.responseHeaders }
+        const key = Object.keys(headers).find(k => k.toLowerCase() === 'content-security-policy') ?? 'Content-Security-Policy'
+        headers[key] = [...(headers[key] ?? []), "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'none'; object-src 'none'; worker-src 'none'; form-action 'self'; base-uri 'self'"]
+        done({ responseHeaders: headers })
+      })
+      profile.webRequest.onCompleted(r => { if (r.statusCode >= 400) report('HTTP ' + r.statusCode + ' · ' + r.resourceType) })
+      profile.webRequest.onErrorOccurred(r => { if (r.error !== 'net::ERR_ABORTED') report('请求失败 · ' + r.resourceType) })
       publish({})
       await wc.loadURL(plan.target)
       await settle()
