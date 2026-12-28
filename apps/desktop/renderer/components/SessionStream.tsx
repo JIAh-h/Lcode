@@ -3,8 +3,8 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { deriveResumePoint, deriveVisibleSurfaceItems, resumableEnd, withoutRewoundTurns } from '@lcode/session'
-import type { SessionEvent, ModelMessage, ContentBlock } from '@lcode/session'
-import { attachmentBridge, notifySessionChanged } from '../store/sessionBridge.ts'
+import type { SessionEvent, ContentBlock } from '@lcode/session'
+import { attachmentBridge, notifySessionChanged, openSessionSnapshot, type OpenedSession } from '../store/sessionBridge.ts'
 import { t } from '../i18n/index.ts'
 import { Markdown } from './Markdown.tsx'
 import { toast } from './toast.ts'
@@ -41,15 +41,7 @@ interface SessionBridge {
     readonly events: readonly SessionEvent[]
     readonly has_more_events: boolean
   }>
-  open(sessionId: string): Promise<{
-    events: readonly SessionEvent[]
-    /** 更早还有内容（首屏只给最后若干轮） */
-    has_more_events?: boolean
-    history: { messages: readonly ModelMessage[] }
-    repaired: boolean
-    /** 日志末尾是一个失败的轮（`turn/end {reason:'error'}`） */
-    last_turn_errored?: boolean
-  }>
+  open(sessionId: string): Promise<OpenedSession>
   onEvent(handler: (payload: unknown) => void): () => void
   onChunks(handler: (payload: unknown) => void): () => void
   onTurnFailed(handler: (payload: unknown) => void): () => void
@@ -548,7 +540,8 @@ export function SessionStream({
   retrySignal,
   onSendStateChange,
   onPausedStateChange,
-  onRewound,
+  reloadEpoch,
+  onReload,
   onJumpChange,
   jumpRef,
 }: {
@@ -558,8 +551,9 @@ export function SessionStream({
   /** 把"是否在运行"告诉父组件（按钮要禁用/变成停止） */
   readonly onSendStateChange?: ((running: boolean) => void) | undefined
   readonly onPausedStateChange?: ((paused: boolean) => void) | undefined
-  /** 日志被就地截断后通知父页面重新打开（右栏的变更/计划都来自它自己那份事件副本） */
-  readonly onRewound?: (() => void) | undefined
+  /** 重新加载或撤回后，工作台和消息流同步刷新。 */
+  readonly reloadEpoch: number
+  readonly onReload: () => void
   /** 「回到底部」是否该显示（父组件把它放进输入框上方的状态条） */
   readonly onJumpChange?: ((visible: boolean) => void) | undefined
   /** 父组件通过它触发回到底部 */
@@ -571,8 +565,6 @@ export function SessionStream({
   const [hasMoreEvents, setHasMoreEvents] = useState(false)
   /** "加载更早"正在进行中，避免连点导致重复请求 */
   const [loadingEarlier, setLoadingEarlier] = useState(false)
-  /** 回退重发后自增：重新 open 一次，把已经渲染出来的旧轮次从内存里抹掉 */
-  const [reloadEpoch, setReloadEpoch] = useState(0)
   /** 流式中的增量文本（`assistant/message` 落盘前的"打字过程"） */
   /**
    * 流式文本用 DOM 直接追加，而不是每个 chunk 改 React state。
@@ -592,6 +584,7 @@ export function SessionStream({
    * 而"这个会话的最后一轮失败了"是**日志里的事实**，重新打开也该看得见。
    */
   const [error, setError] = useState<string | null>(null)
+  const [loadingHistory, setLoadingHistory] = useState(true)
   const [running, setRunning] = useState(false)
   const [paused, setPaused] = useState(false)
   /** 轮失败推送到达时递增，用来催界面重算（见 `onTurnFailed`） */
@@ -670,8 +663,13 @@ export function SessionStream({
 
   // ── 打开会话：拿历史 + 订阅事件流 ──
   useEffect(() => {
+    setError(null)
+    setLoadingHistory(true)
+    setHasMoreEvents(false)
+    setRunning(false)
     const api = bridge()
     if (api === undefined) {
+      setLoadingHistory(false)
       setError(t('当前环境没有主进程桥（开发预览或浏览器里打开时会这样）'))
       return
     }
@@ -688,8 +686,7 @@ export function SessionStream({
     setPaused(false)
     liveTurnRef.current = false
 
-    void api
-      .open(sessionId)
+    void openSessionSnapshot(api, sessionId)
       .then((openedSession) => {
         if (!alive) return
         setHistoryTurnFailed(openedSession.last_turn_errored === true)
@@ -726,6 +723,9 @@ export function SessionStream({
         // 会话已被删除/归档：工作台页面会回首页，这里不要再闪一个错误条
         if (message.includes('ES-SESSION_NOT_FOUND') || message.includes('会话不存在或日志缺失')) return
         setError(message)
+      })
+      .finally(() => {
+        if (alive) setLoadingHistory(false)
       })
 
     const stopEvent = api.onEvent((payload) => {
@@ -903,7 +903,7 @@ export function SessionStream({
   const latestRequest = running && !streamingActive ? events.findLast(event =>
     event.type === 'request/retry' || event.type === 'request/header' || event.type === 'turn/start' ||
     event.type === 'assistant/chunk' || event.type === 'assistant/message') : undefined
-  const shownError = error ?? (!running && lastTurnFailed && !resumePoint ? t('本轮运行失败，请检查模型连接和配置。') : null)
+  const shownError = !running && lastTurnFailed && !resumePoint ? t('本轮运行失败，请检查模型连接和配置。') : null
   const toolResults = useMemo(() => {
     const result = new Map<string, { readonly result: ToolCardResult; readonly seq: number }>()
     for (const event of events) {
@@ -1254,8 +1254,7 @@ export function SessionStream({
       .finally(() => {
         setSendingEdit(false)
         // 发送失败时撤回标记也可能已经落盘，重新读取可见轮次。
-        onRewound?.()
-        setReloadEpoch((n) => n + 1)
+        onReload()
       })
   }
 
@@ -1271,8 +1270,7 @@ export function SessionStream({
       })
       .finally(() => {
         // 撤回标记可能已经落盘，重新读取可见轮次。
-        onRewound?.()
-        setReloadEpoch((n) => n + 1)
+        onReload()
       })
   }
 
@@ -1540,8 +1538,8 @@ export function SessionStream({
           <Markdown text={visibleSummary} />
         </details>
       ) : null}
-      {blocks.length === 0 && !streamingActive && shownError === null && (
-        <div className="ssempty">{t('还没有内容。在下面输入一句话开始。')}</div>
+      {blocks.length === 0 && !streamingActive && error === null && shownError === null && (
+        <div className="ssempty" role="status">{loadingHistory ? t('正在加载会话记录…') : t('还没有内容。在下面输入一句话开始。')}</div>
       )}
       {visibleBlocks.map((block, index) => {
         const isLast = index === visibleBlocks.length - 1
@@ -1699,7 +1697,13 @@ export function SessionStream({
        * 提示却在最上面，用户根本看不到。放在末尾：它就是"这一轮的回复"，
        * 与普通气泡同款样式，滚动自然带到。
        */}
-      {shownError !== null && (
+      {error !== null ? (
+        <div className="ss-load-error" role="alert">
+          <strong>{t('暂时无法加载会话记录')}</strong>
+          <button type="button" className="ssmore" onClick={onReload}>{t('重新加载')}</button>
+          <details><summary>{t('错误详情')}</summary>{error}</details>
+        </div>
+      ) : shownError !== null && (
         <div className="ssmsg ss-assistant ss-error">
           <div className="ssbody">{shownError}</div>
         </div>

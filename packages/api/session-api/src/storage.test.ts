@@ -473,6 +473,9 @@ describe('T6.2 压缩归档（22 §9.2/§9.4）', () => {
 
     const reader = new LocalSessionsApi({ home, now: () => NOW })
     try {
+      await reader.derive({ session_id: id })
+      expect(existsSync(file)).toBe(false)
+      expect(existsSync(`${file}.zst`)).toBe(true)
       const resumed = await reader.resume({ session_id: id })
       expect(resumed.repaired).toBe(false)
       // 一旦要写入，就必须还原

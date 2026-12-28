@@ -1,8 +1,9 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createJsonlPersistence, encodeJsonl, loadLog, packFrames } from '@lcode/session-persistence-jsonl'
 import { closeAllIndexDbs } from '@lcode/session-persistence-sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { deriveFromDisk, eventTypesOf, lineCountOf, readLogFromDisk } from './recovery-test-helpers.ts'
 import { LocalSessionsApi } from './sessions-api.ts'
 
@@ -197,6 +198,34 @@ describe('T6.1 恢复：补出收尾事件的顺序与内容', () => {
 })
 
 describe('T6.1 恢复：幂等与生命周期分界线', () => {
+  it('只读预览不占写入句柄，并发打开只恢复一次且可以继续写入', async () => {
+    const session_id = await seedCrashedMidTool()
+    await restart()
+    await api.derive({ session_id })
+    expect(api.openCount).toBe(0)
+    const [first, second] = await Promise.all([api.resume({ session_id }), api.resume({ session_id })])
+    expect(first.repaired).toBe(true)
+    expect(second.repaired).toBe(false)
+    expect(second.last_seq).toBe(first.last_seq)
+    expect(api.openCount).toBe(1)
+    await writeEvents(session_id, [['plan/mode', { active: true }]])
+    await restart()
+    expect(await api.resume({ session_id })).toMatchObject({ repaired: false, last_seq: first.last_seq + 1 })
+  })
+
+  it('首次打开失败不会留下半开的会话，下一次可以正常打开', async () => {
+    const session_id = await seedClosedTurn()
+    await api.close()
+    const persistence = createJsonlPersistence({ home })
+    const open = vi.spyOn(persistence, 'open').mockRejectedValueOnce(new Error('临时打开失败'))
+    api = new LocalSessionsApi({ home, persistence })
+    await expect(api.resume({ session_id })).rejects.toThrow('临时打开失败')
+    expect(api.openCount).toBe(0)
+    await expect(api.resume({ session_id })).resolves.toMatchObject({ repaired: false, last_seq: 5 })
+    expect(open).toHaveBeenCalledTimes(2)
+    await api.flush({ session_id })
+  })
+
   it('对已恢复的日志再 resume：不补任何事件，磁盘零新增', async () => {
     const session_id = await seedCrashedMidTool()
 
@@ -265,6 +294,26 @@ describe('T6.1 恢复：幂等与生命周期分界线', () => {
 })
 
 describe('T6.1 恢复：与撕裂尾的叠加', () => {
+  it('补记中断轮次时保留原有流式批帧，按解包后的序号续写', async () => {
+    const session_id = await createSession()
+    await writeEvents(session_id, [
+      ['turn/start', { turn: 1 }],
+      ['step/start', { turn: 1, step: 1 }],
+      ['assistant/chunk', { turn: 1, step: 1, chunk: { type: 'text-delta', text: '甲' } }],
+      ['assistant/chunk', { turn: 1, step: 1, chunk: { type: 'text-delta', text: '乙' } }],
+    ])
+    const file = await logPathOf(session_id)
+    await restart()
+    const original = loadLog(file)
+    const packed = encodeJsonl(packFrames(original.header, original.events))
+    expect(packed).toContain('assistant/chunk/batch')
+    writeFileSync(file, packed)
+    const result = await api.resume({ session_id })
+    expect(result.closers?.[0]?.seq).toBe(4)
+    expect(loadLog(file).events.slice(0, 4)).toEqual(original.events)
+    expect(readFileSync(file, 'utf8').startsWith(packed)).toBe(true)
+  })
+
   it('撕裂尾被丢弃 → repaired = true，且补出被截断的那条闭合', async () => {
     const session_id = await seedClosedTurn()
     const file = await logPathOf(session_id)

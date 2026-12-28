@@ -381,6 +381,27 @@ describe('T3.6 前提：实时写入的记录定位与重建扫描结果一致',
 })
 
 describe('契约实现（SessionPersistenceService）', () => {
+  it('超过函数参数上限的流式事件可以批量写入、重新打开和续写', async () => {
+    const id = 'S1' as never
+    const count = 140_000
+    const data = { turn: 1, step: 1, chunk: { type: 'text-delta', text: 'a' } }
+    const store = new JsonlSessionPersistence({ home })
+    await store.open(id)
+    await store.append(id, Array.from({ length: count }, (_, i) => ev('assistant/chunk', i, data)))
+    await store.closeAll()
+
+    const reopened = new JsonlSessionPersistence({ home })
+    await reopened.open(id)
+    const end = ev('turn/end', count, { turn: 1, reason: 'completed' })
+    await reopened.append(id, [end])
+    await reopened.flush(id)
+    const events = await reopened.load(id)
+    expect(events).toHaveLength(count + 1)
+    expect(events[count - 1]).toEqual(ev('assistant/chunk', count - 1, data))
+    expect(events[count]).toEqual(end)
+    await reopened.closeAll()
+  }, 30_000)
+
   it('load() 还原出完全相同的追加序列（I1 的另一半）', async () => {
     const store = new JsonlSessionPersistence({ home, batchMs: 5 })
     await store.open('S1' as never, { cwd: '/repo/web' })

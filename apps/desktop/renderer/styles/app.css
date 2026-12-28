@@ -1221,6 +1221,10 @@ body.noside .side { display: none; }
    注意 --danger 变量没有定义过（历史遗留的引用），这里用确定的红色。 */
 .sserror { color: #DC2626; font-size: 12.5px; padding: 8px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-canvas); }
 .ss-assistant.ss-error .ssbody { color: #DC2626; font-weight: 500; }
+.ss-load-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 16px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-inset); }
+.ss-load-error .ssmore { margin: 0; color: var(--accent); font-size: 13px; }
+.ss-load-error details { flex-basis: 100%; min-width: 0; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.ss-load-error summary { cursor: pointer; width: fit-content; }
 /* 问与答靠方位区分：提问靠右，执行与回复靠左，不再显示角色标签 */
 .ssmsg { display: flex; flex-direction: column; position: relative; }
 /*

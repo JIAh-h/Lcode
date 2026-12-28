@@ -20,7 +20,7 @@ import { TaskDraftOptions, taskDraftGoal, taskDraftKind } from '../components/Ta
 import { TaskProgressCard, taskCanContinue } from '../components/TaskProgressCard.tsx'
 import { toast } from '../components/toast.ts'
 import { t } from '../i18n/index.ts'
-import { agentBridge, notifySessionChanged, planBridge, sessionBridge, workspaceInfoBridge, workspaceTrustBridge, type GitDiffResult, type GitStatusFile, type QueuedMessage, type SessionContextUsage, type SessionMeta, type WorkspaceGitInfo, type WorkspaceGitStatus } from '../store/sessionBridge.ts'
+import { agentBridge, notifySessionChanged, openSessionSnapshot, planBridge, sessionBridge, workspaceInfoBridge, workspaceTrustBridge, type GitDiffResult, type GitStatusFile, type QueuedMessage, type SessionContextUsage, type SessionMeta, type WorkspaceGitInfo, type WorkspaceGitStatus } from '../store/sessionBridge.ts'
 import { agentPresetLabel, getAgentPreset } from '../store/agentPresetSync.ts'
 import type { AgentPresetId } from '../store/agentPresetSync.ts'
 
@@ -346,6 +346,12 @@ export function WorkspacePage() {
   const [retrySignal, setRetrySignal] = useState(0)
 
   useEffect(() => {
+    setMeta(null)
+    setEvents([])
+    setUsage(null)
+  }, [sessionId])
+
+  useEffect(() => {
     if (sessionId === undefined) return
     const api = sessionBridge()
     if (api === undefined) return
@@ -379,8 +385,7 @@ export function WorkspacePage() {
         if (meta?.['card'] === 'diff') setGitEpoch((n) => n + 1)
       }
     })
-    void api
-      .open(sessionId)
+    void openSessionSnapshot(api, sessionId)
       .then((opened) => {
         if (!alive) return
         setMeta(opened.meta)
@@ -429,7 +434,7 @@ export function WorkspacePage() {
           toast(t('这个会话已不存在，可能已被永久归档'))
           return
         }
-        toast(err instanceof Error ? err.message : t('打开会话失败'))
+        // 其他读取错误由消息流统一展示，支持原位重新加载。
       })
     return () => {
       alive = false
@@ -538,7 +543,7 @@ export function WorkspacePage() {
     return () => {
       alive = false
     }
-  }, [sessionId, usageEpoch, composerAction])
+  }, [sessionId, usageEpoch, composerAction, reloadEpoch])
 
   useEffect(() => {
     const workspace = meta?.workspace
@@ -837,7 +842,8 @@ export function WorkspacePage() {
               <StudioSlotView slot="conversation.top" />
               <SessionStream
                 sessionId={sessionId}
-                onRewound={() => setReloadEpoch((n) => n + 1)}
+                reloadEpoch={reloadEpoch}
+                onReload={() => setReloadEpoch((n) => n + 1)}
                 retrySignal={retrySignal}
                 onJumpChange={setJumpVisible}
                 jumpRef={jumpRef}

@@ -408,6 +408,16 @@ export function sessionBridge(): SessionBridge | undefined {
   return (globalThis as unknown as { lcode?: { session?: SessionBridge } }).lcode?.session
 }
 
+// 工作台和消息流各自订阅实时事件，但共享同一次历史加载。请求结束即释放，重试重新读盘。
+const pendingOpens = new Map<string, Promise<OpenedSession>>()
+export function openSessionSnapshot(api: Pick<SessionBridge, 'open'>, sessionId: string): Promise<OpenedSession> {
+  const pending = pendingOpens.get(sessionId)
+  if (pending !== undefined) return pending
+  const opening = api.open(sessionId).finally(() => pendingOpens.delete(sessionId))
+  pendingOpens.set(sessionId, opening)
+  return opening
+}
+
 export function agentBridge(): AgentBridge | undefined {
   return (globalThis as unknown as { lcode?: { agent?: AgentBridge } }).lcode?.agent
 }

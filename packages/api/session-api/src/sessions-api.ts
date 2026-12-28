@@ -11,7 +11,6 @@ import {
   computeRevision,
   createJsonlPersistence,
   encodeJsonl,
-  eventFramesOf,
   findSessionFile,
   frameToEvent,
   framesToEvents,
@@ -571,6 +570,7 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
   private readonly index: SessionIndexWriter
   private readonly now: () => number
   private readonly sessions = new Map<string, OpenSession>()
+  private readonly opening = new Map<string, Promise<OpenSession>>()
 
   constructor(options: LocalSessionsApiOptions) {
     this.home = options.home
@@ -632,7 +632,8 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
      * 不比磁盘旧（write-behind 只会滞后于内存）。真正的崩溃恢复场景是"新进程 +
      * 磁盘上有未闭合的轮"——那时 `this.sessions` 里没有它，自然会走下面那条路。
      */
-    const open = this.sessions.get(sessionId)
+    const pending = this.opening.get(sessionId)
+    const open = pending === undefined ? this.sessions.get(sessionId) : await pending
     if (open !== undefined) {
       // 待写的事件先推过持久屏障，这样调用方（以及索引）看到的是最新状态
       await this.persistence.flush(asSessionId(sessionId))
@@ -652,10 +653,11 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
     // 而运行期补写又会让"内存镜像"与"文件内容"静默分叉（把 seq 号段提前占用）。
     // 物化重写把"已有事件 + 补记"一次性按 I2 连续编号落盘，两个问题一起消失，
     // 且走的是 22 §4.3 既有的原子物化原语（tmp → fsync → rename）。
-    const recovery = await this.recoverLog(file, loaded)
+    const recovery = this.recoverLog(file, loaded)
 
-    // 重新打开（持久化侧 + 内存镜像）：此时读到的就是恢复后的日志
-    const session = await this.ensureOpen(sessionId)
+    // 只有恢复重写过日志时才需要重新读取，长会话避免多解析一次全量事件。
+    const repaired = loaded.tornTailDiscarded || recovery.appended.length > 0
+    const session = await this.ensureOpen(sessionId, repaired ? undefined : loaded)
 
     if (input.seed !== undefined && input.seed.length > 0) {
       const appended = session.store.appendMany(input.seed.map((event) => this.eventToInput(event)))
@@ -667,7 +669,7 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
     return {
       session_id: sessionId,
       last_seq: session.store.length - 1,
-      repaired: loaded.tornTailDiscarded || closers.length > 0,
+      repaired,
       ...(closers.length === 0 ? {} : { closers }),
     }
   }
@@ -1530,25 +1532,22 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
   }
 
   /** 把已落盘的日志灌回内存日志（resume 的核心：seq 必须原样连续） */
-  private adopt(sessionId: string, loaded: LoadedLog): OpenSession {
-    const existing = this.sessions.get(sessionId)
-    if (existing !== undefined) return existing
+  private snapshot(sessionId: string, loaded: LoadedLog): OpenSession {
     const store = new InMemorySessionStore(asSessionId(sessionId))
     if (loaded.events.length > 0) store.appendMany(loaded.events.map((frame) => toEventInput(frame)))
-    const session: OpenSession = { store, cwd: loaded.header.cwd }
-    this.sessions.set(sessionId, session)
-    return session
+    return { store, cwd: loaded.header.cwd }
   }
 
   /**
    * 应用崩溃恢复（11 §6 / T6.1）：见 `resume` 的调用点说明。
    * 这里只负责"从磁盘帧算出补记、编号、原子重写"，不碰任何进程内状态。
    */
-  private async recoverLog(
+  private recoverLog(
     file: string,
     loaded: LoadedLog,
-  ): Promise<{ readonly appended: readonly EventFrame[] }> {
-    const frames = eventFramesOf(loaded)
+  ): { readonly appended: readonly EventFrame[] } {
+    // 编号以解包后的事件为准，磁盘上的一条批帧可能包含很多个 seq。
+    const frames = loaded.events
     // 锚点取"最后一条保留事件的时间"：补记要贴着崩溃时刻，而不是恢复时刻
     const tailTime = frames.length === 0 ? undefined : frames[frames.length - 1]!.time
     const plan = planRecovery(frames, this.now(), tailTime)
@@ -1568,20 +1567,33 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
     }
 
     // 撕裂尾被丢弃时**也要重写**：否则那条半截记录会一直留在磁盘上，下次加载再被当一次撕裂尾
-    writeFileAtomicSync(file, encodeJsonl([loaded.header, ...frames, ...appended]))
+    writeFileAtomicSync(file, encodeJsonl([...loaded.frames, ...appended]))
     return { appended }
   }
 
-  private async ensureOpen(sessionId: string): Promise<OpenSession> {
+  private async ensureOpen(sessionId: string, loaded?: LoadedLog): Promise<OpenSession> {
     const existing = this.sessions.get(sessionId)
     if (existing !== undefined) return existing
-    const file = findSessionFile(this.home, sessionId)
-    if (file === null) throw notFound(sessionId)
-    const loaded = loadLog(file)
-    // 已打开的会话先落盘再读，语义才与"从没打开过"一致
-    const session = this.adopt(sessionId, loaded)
-    await this.persistence.open(asSessionId(sessionId), loaded.header.cwd === null ? {} : { cwd: loaded.header.cwd })
-    return session
+    const pending = this.opening.get(sessionId)
+    if (pending !== undefined) return pending
+    if (loaded === undefined) {
+      const file = findSessionFile(this.home, sessionId)
+      if (file === null) throw notFound(sessionId)
+      loaded = loadLog(file)
+    }
+    const session = this.snapshot(sessionId, loaded)
+    // 工作台和消息流可能同时打开同一会话。共享一次打开，成功后才允许 flush / 续写。
+    const opening = this.persistence.open(asSessionId(sessionId), session.cwd === null ? {} : { cwd: session.cwd })
+      .then(() => {
+        this.sessions.set(sessionId, session)
+        return session
+      })
+    this.opening.set(sessionId, opening)
+    try {
+      return await opening
+    } finally {
+      this.opening.delete(sessionId)
+    }
   }
 
   /**
@@ -1593,11 +1605,12 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
    * ——实测确认过：一次 `lcode sessions show` 就让 `.jsonl.zst` 变回 `.jsonl`。
    */
   private async ensureReadable(sessionId: string): Promise<OpenSession> {
-    const existing = this.sessions.get(sessionId)
+    const existing = this.sessions.get(sessionId) ?? this.opening.get(sessionId)
     if (existing !== undefined) return existing
     const file = findSessionFile(this.home, sessionId)
     if (file === null) throw notFound(sessionId)
-    return this.adopt(sessionId, loadLog(file))
+    // 临时只读快照没有写入句柄，不能登记到 sessions，否则后续 resume 会跳过真正的打开。
+    return this.snapshot(sessionId, loadLog(file))
   }
 
   private metaFromIndex(sessionId: string): SessionMeta | null {

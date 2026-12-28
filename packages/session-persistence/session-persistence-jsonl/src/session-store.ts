@@ -196,7 +196,7 @@ export class JsonlSessionPersistence implements SessionPersistenceService {
 
     let header: FileHeaderFrame
     let existing: { spans: ReturnType<typeof scanSpans>; bytes: number } | undefined
-    const events: EventFrame[] = []
+    let events: EventFrame[] = []
     // 实际要续写的文件。归档件会被还原成 `.jsonl`，所以它未必等于 `requested`
     let file = requested
 
@@ -211,7 +211,8 @@ export class JsonlSessionPersistence implements SessionPersistenceService {
       file = restoreIfArchived(located)
       const loaded = loadLog(file)
       header = loaded.header
-      events.push(...loaded.events)
+      // 长会话的流式分片可达数十万条，展开成函数参数会超过 V8 调用栈上限。
+      events = loaded.events
       existing = { spans: scanSpans(loaded.lines, loaded.frames, this.now()), bytes: fileBytes(file) ?? 0 }
     } else {
       header = {
@@ -249,8 +250,8 @@ export class JsonlSessionPersistence implements SessionPersistenceService {
     // 连续 chunk 打包（22 §4.2）：只取事件帧，头部帧已在文件第 0 行
     const packed = packFrames(s.header, frames).slice(1)
     s.writeBehind.append(packed)
-    s.events.push(...frames)
     // 把打包前的事件语义告诉内存镜像：镜像保存的是"逐条事件"，不是批帧
+    for (const frame of frames) s.events.push(frame)
   }
 
   /** 持久屏障 + 通知索引侧 */
