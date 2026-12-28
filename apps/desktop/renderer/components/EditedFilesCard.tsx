@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { OpenFileContext, previewMode, previewModes } from '../store/previewDesk.ts'
+import { shortPath } from '../store/outputs.ts'
 import { t } from '../i18n/index.ts'
 
 /** 一个 diff 块：edit/write 工具结果 meta.hunks 的旧/新行 */
@@ -109,6 +111,7 @@ function EditedFileHover({ file }: { readonly file: EditedFile }) {
 
 /** 悬停弹窗的自适应上下翻转逻辑：行太靠视口底部就弹到上方 */
 function EditedFileRow({ file }: { readonly file: EditedFile }) {
+  const open = useContext(OpenFileContext)
   const rowRef = useRef<HTMLDivElement>(null)
   const [above, setAbove] = useState(false)
   const [hover, setHover] = useState(false)
@@ -125,10 +128,12 @@ function EditedFileRow({ file }: { readonly file: EditedFile }) {
       onMouseEnter={() => { onEnter(); setHover(true) }}
       onMouseLeave={() => setHover(false)}
     >
-      <span className="editfiles-path mono" title={file.path}>{file.path}</span>
+      <span className="editfiles-path mono" title={file.path}>{shortPath(file.path)}</span>
       <span className="editfiles-nums">
         <span className="add">+{file.additions}</span> <span className="del">-{file.deletions}</span>
       </span>
+      {open && file.kind !== 'delete' && previewMode() !== previewModes[2] &&
+        <button className="op-link" onClick={() => open(file.path)}>{t('预览')} ↗</button>}
       {hover && <EditedFileHover file={file} />}
     </div>
   )

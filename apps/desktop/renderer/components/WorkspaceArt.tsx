@@ -1,4 +1,5 @@
 const paths = {
+  expand: 'M14 4h6v6M20 4l-6 6M4 14v6h6M4 20l6-6',
   arrowLeft: 'M20 12H4m7-7-7 7 7 7',
   chevron: 'm9 6 6 6-6 6',
   close: 'M6 6l12 12M6 18 18 6',

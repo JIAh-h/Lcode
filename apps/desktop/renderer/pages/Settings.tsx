@@ -10,6 +10,7 @@ import { useClientPlugins } from '../store/ClientPluginProvider.tsx'
 import { CONTEXT_WINDOW_PROBE_MAX, CONTEXT_WINDOW_STEP, FALLBACK_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW } from '@lcode/model-api'
 import { Seg, Select, Switch, SwitchRow, TextArea, TextInput } from '../components/controls.tsx'
 import { setAppearance, appearance, accents, fonts, themes } from '../store/appearance.ts'
+import { previewMode, previewModes } from '../store/previewDesk.ts'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
 import { PopMenu } from '../components/PopMenu.tsx'
 import { toast } from '../components/toast.ts'
@@ -46,6 +47,7 @@ function PreviewNotice() {
 const LANG_OPTIONS = ['中文（简体）', 'English'] as const
 
 function GeneralSection() {
+  const [preview, setPreview] = useState<string>(previewMode)
   const locale = useLocale()
   const [startup, setStartup] = useState('打开上次的工作区')
   return (
@@ -63,6 +65,16 @@ function GeneralSection() {
               onChange={(v) => setLocale(v === 'English' ? 'en-US' : 'zh-CN')}
             />
           </div>
+        </div>
+      </div>
+      <div className="sect">
+        <div className="sh2">{t('产物预览')}</div>
+        <div className="srow">
+          <div className="sl">{t('会话内展示')}</div>
+          <div className="sr"><Seg options={previewModes} value={preview} onChange={mode => {
+            try { localStorage.setItem('lcode.preview.mode', mode); setPreview(mode) }
+            catch { toast(t('无法保存到本地')) }
+          }}/></div>
         </div>
       </div>
       <PreviewNotice />

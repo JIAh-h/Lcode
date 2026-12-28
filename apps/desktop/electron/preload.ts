@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { UpdateAppearance } from './update-confirm.ts'
 import type { Panel, Request } from '@lcode/automation'
 import type { BrowserPreview } from './ui-preview.ts'
+import type { PreviewBounds, PreviewDocument, PreviewMount, PreviewRef, PreviewStatus } from './preview-contract.ts'
 
 /**
  * preload（文档 20 §7.1 硬性）：contextBridge 白名单 API。
@@ -227,6 +228,19 @@ const api = {
    * `state` 读当前状态；`onState` 订阅主进程推送的状态变化（下载进度等）。
    * 安装永远由用户点「重启并安装」触发——不静默重启。
    */
+  preview: {
+    pick: (sessionId: string): Promise<PreviewRef[]> => ipcRenderer.invoke('preview:pick', sessionId),
+    release: (grant: string): Promise<void> => ipcRenderer.invoke('preview:release', grant),
+    read: (file: PreviewRef): Promise<PreviewDocument> => ipcRenderer.invoke('preview:read', file),
+    mount: (request: PreviewMount): Promise<void> => ipcRenderer.invoke('preview:mount', request),
+    bounds: (id: string, rect: PreviewBounds | null): Promise<void> => ipcRenderer.invoke('preview:bounds', id, rect),
+    close: (id: string): Promise<void> => ipcRenderer.invoke('preview:close', id),
+    onStatus: (handler: (s: PreviewStatus) => void) => {
+      const listener = (_event: unknown, status: PreviewStatus) => handler(status)
+      ipcRenderer.on('preview:status', listener)
+      return () => { ipcRenderer.off('preview:status', listener) }
+    },
+  },
   onBrowserPreview: (handler: (preview: BrowserPreview) => void) => {
     const listener = (_event: unknown, preview: BrowserPreview) => handler(preview)
     ipcRenderer.on('lcode:ui.preview', listener)

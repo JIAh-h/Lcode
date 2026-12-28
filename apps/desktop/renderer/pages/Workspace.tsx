@@ -1,5 +1,7 @@
 import { StudioSlotView } from '../components/Studio.tsx'
 import { BrowserPreview } from '../components/BrowserPreview.tsx'
+import { FileTabs } from '../components/OutputPreview.tsx'
+import { OpenFileContext, usePreviewDesk, previewMode, previewModes, type PreviewDesk } from '../store/previewDesk.ts'
 import { Glyph } from '../components/WorkspaceArt.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -24,7 +26,7 @@ import { agentBridge, notifySessionChanged, openSessionSnapshot, planBridge, ses
 import { agentPresetLabel, getAgentPreset } from '../store/agentPresetSync.ts'
 import type { AgentPresetId } from '../store/agentPresetSync.ts'
 
-type Tab = 'changes' | 'files' | 'tasks'
+type Tab = 'changes' | 'files' | 'tasks' | 'preview'
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null
@@ -211,6 +213,7 @@ function GitFileRow({ workspace, file }: { readonly workspace: string; readonly 
 }
 
 function RightPanel({
+  desk,
   tab,
   setTab,
   workspace,
@@ -221,6 +224,7 @@ function RightPanel({
   onRefreshGit,
   width,
 }: {
+  readonly desk: PreviewDesk
   readonly tab: Tab
   readonly setTab: (tab: Tab) => void
   readonly workspace: string | null
@@ -239,6 +243,9 @@ function RightPanel({
   return (
     <aside className="right" style={{ width }}>
       <div className="rtabs">
+        {desk.tabs.length > 0 && <button className="op-return" onClick={() => setTab('preview')} title={t('返回已打开的文件')}>
+          <Glyph name="layers" size={14}/>{desk.tabs.length}
+        </button>}
         <button className={tab === 'changes' ? 'on' : ''} onClick={() => setTab('changes')}>
           {t('变更')}
         </button>
@@ -248,6 +255,7 @@ function RightPanel({
         <button className={tab === 'tasks' ? 'on' : ''} onClick={() => setTab('tasks')}>
           {t('任务')}
         </button>
+        <button className="op-pick" title={t('打开文件')} onClick={() => void desk.pick()}><Glyph name="plus" size={15}/></button>
       </div>
       {tab === 'tasks' ? <TaskPanel sessionId={sessionId} /> : tab === 'changes' ? (
         <div className="rpanel">
@@ -344,6 +352,41 @@ export function WorkspacePage() {
   const [compactOpen, setCompactOpen] = useState(false)
   const [contextOpenSignal, setContextOpenSignal] = useState(0)
   const [retrySignal, setRetrySignal] = useState(0)
+  const [focus, setFocus] = useState(false)
+  const filePanel = useResizablePanel({
+    storageKey: 'lcode.layout.previewWidth', defaultWidth: Math.round((window.innerWidth - 250) * .54),
+    minWidth: 390, maximum: .68, side: 'right', label: t('调整预览宽度'),
+    onCollapse: () => setPanelOpen(false),
+  })
+  const desk = usePreviewDesk(sessionId ?? '', meta?.workspace ?? null, reloadEpoch,
+    () => { setPanelOpen(true); setTab('preview') },
+    () => { setPanelOpen(false); setTab('changes'); setFocus(false) },
+    path => {
+      setText(previous => previous + (previous ? ' ' : '') + t('请继续修改') + ' `' + path + '` ')
+      setFocus(false)
+      if ((composerInput.current?.closest('.wsrow')?.clientWidth ?? 0) < 850) setPanelOpen(false)
+      requestAnimationFrame(() => composerInput.current?.focus())
+    })
+  const showingFile = panelOpen && tab === 'preview' && !!desk.selected
+  const live = useRef({ desk })
+  live.current = { desk }
+  useEffect(() => {
+    setPanelOpen(false)
+    setFocus(false)
+    setTab('changes')
+  }, [sessionId, reloadEpoch])
+  useEffect(() => {
+    if (!showingFile) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && focus) setFocus(false)
+      if (e.key.toLowerCase() === 'w' && (e.ctrlKey || e.metaKey) && live.current.desk.selected) {
+        e.preventDefault()
+        live.current.desk.close(live.current.desk.selected)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [showingFile, focus])
 
   useEffect(() => {
     setMeta(null)
@@ -358,10 +401,29 @@ export function WorkspacePage() {
     let alive = true
     let ready = false
     const buffered: SessionEvent[] = []
+    let foreground: { seq: number; prompt: string } | undefined
+    let lastSeq = -1
+    let allowOutputs = false
+    const trackTurn = (event: SessionEvent) => {
+      if (event.type === 'turn/start' || event.type === 'turn/end') foreground = undefined
+      if (event.type === 'user/message') {
+        const { content } = event.data
+        foreground = { seq: event.seq, prompt: typeof content === 'string' ? content : content.map(c => c.type === 'text' ? c.text : '').join(' ') }
+      }
+    }
+    const acceptLive = (event: SessionEvent) => {
+      if (event.seq <= lastSeq) return
+      lastSeq = event.seq
+      trackTurn(event)
+      if (allowOutputs && foreground && event.type === 'tool/result') {
+        live.current.desk.onWrite(event, foreground.seq, foreground.prompt)
+      }
+    }
     const stop = api.onEvent((payload) => {
       const item = record(payload)
       if (!alive || item?.['session_id'] !== sessionId || !record(item['event'])) return
       const event = item['event'] as SessionEvent
+      if (ready) acceptLive(event)
       if (!ready) buffered.push(event)
       else setEvents((prev) => (prev.some((current) => current.seq === event.seq) ? prev : [...prev, event]))
       // 轮结束 / 压缩事务 / 屏蔽标记都会改变下一次请求的表面：刷新状态栏
@@ -423,6 +485,14 @@ export function WorkspacePage() {
           return
         }
         const merged = [...opened.events, ...buffered].sort((a, b) => a.seq - b.seq)
+        allowOutputs = (opened.meta.role ?? 'normal') === 'normal'
+        // Home sends the first prompt before navigating here. Recover only its
+        // open turn, never treat historical file writes as live output.
+        const boundary = opened.events.findLast(event =>
+          event.type === 'turn/start' || event.type === 'turn/end' || event.type === 'user/message')
+        if (boundary) trackTurn(boundary)
+        lastSeq = opened.events.at(-1)?.seq ?? -1
+        for (const event of buffered) acceptLive(event)
         setEvents(merged.filter((event, index) => index === 0 || event.seq !== merged[index - 1]!.seq))
         ready = true
       })
@@ -800,6 +870,7 @@ export function WorkspacePage() {
       : (meta.workspace.split(/[\\/]/).filter(Boolean).pop() ?? meta.workspace)
   const shouldConfirmTrust = workspaceTrust !== null && !workspaceTrust.trusted && readOnlyConfirmedFor !== sessionId
   return (
+    <OpenFileContext.Provider value={desk.open}>
     <div className="workspace">
       <div className="wstitlebar">
         <span className="wscumb">
@@ -817,6 +888,13 @@ export function WorkspacePage() {
           )}
         </span>
         <span className="wsp" />
+        {!showingFile && desk.tabs.length > 0 &&
+          <button className="op-count" title={t('返回已打开的文件')} onClick={() => {setTab('preview');setPanelOpen(true)}}>
+            <Glyph name="layers" size={14}/>{desk.tabs.length}
+          </button>}
+        <button className="ticon" title={t('打开文件')} aria-label={t('打开文件')} onClick={() => void desk.pick()}>
+          <Glyph name="plus" size={16}/>
+        </button>
         <button className="ticon" title={t('回放时间轴')} aria-label={t('回放时间轴')} onClick={() => navigate(`/sessions/${sessionId}/replay`)}>
           <Glyph name="history" />
         </button>
@@ -832,7 +910,7 @@ export function WorkspacePage() {
           </svg>
         </button>
       </div>
-      <div className="wsrow">
+      <div className={'wsrow' + (showingFile ? ' op-showing' : '') + (showingFile && focus ? ' op-full' : '')}>
         <div className="mid">
           <BrowserPreview key={sessionId} sessionId={sessionId} stop={() => {
             void agentBridge()?.cancel(sessionId).catch(() => toast(t('暂停失败')))
@@ -841,6 +919,7 @@ export function WorkspacePage() {
             <div className="col">
               <StudioSlotView slot="conversation.top" />
               <SessionStream
+                previews={showingFile || previewMode() !== previewModes[0] ? undefined : desk}
                 sessionId={sessionId}
                 reloadEpoch={reloadEpoch}
                 onReload={() => setReloadEpoch((n) => n + 1)}
@@ -961,10 +1040,18 @@ export function WorkspacePage() {
             </div>
           </div>
         </div>
-        {panelOpen && (
+        {showingFile && <>
+          {!focus && <PanelSplitter side="right" panel={filePanel}/>}
+          <aside className="right op-panel" style={{ width: filePanel.width }}>
+            <FileTabs desk={desk} focus={focus} toggleFocus={() => setFocus(!focus)}
+              tools={() => { setTab('files'); setFocus(false) }}/>
+          </aside>
+        </>}
+        {panelOpen && !showingFile && (
           <>
             <PanelSplitter side="right" panel={rightPanel} />
             <RightPanel
+              desk={desk}
               tab={tab}
               setTab={setTab}
               workspace={meta?.workspace ?? null}
@@ -1006,5 +1093,6 @@ export function WorkspacePage() {
         </div>
       ) : null}
     </div>
+    </OpenFileContext.Provider>
   )
 }

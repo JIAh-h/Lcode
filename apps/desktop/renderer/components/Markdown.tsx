@@ -1,4 +1,5 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useContext, useMemo, useState } from 'react'
+import { OpenFileContext } from '../store/previewDesk.ts'
 import type { CSSProperties, ReactNode } from 'react'
 import { t } from '../i18n/index.ts'
 
@@ -6,7 +7,7 @@ import { t } from '../i18n/index.ts'
  * 轻量 Markdown 渲染（不注入 HTML）。
  *
  * 模型输出是不可信内容，所以这里**不使用 dangerouslySetInnerHTML**：
- * 解析成块/行内片段后交给 React 渲染，文本天然转义，链接只放行 http(s) 并走系统浏览器。
+ * 解析成块/行内片段后交给 React 渲染，文本天然转义。网页交给系统浏览器，本地文件只交给预览入口。
  * 支持：围栏代码块、标题、列表、引用、分隔线、GFM 表格、段落；行内代码、粗体、斜体、链接。
  */
 
@@ -172,7 +173,19 @@ function openExternal(url: string): void {
   window.open(url, '_blank', 'noopener')
 }
 
-function renderInline(text: string): ReactNode[] {
+function localTarget(url: string): string | undefined {
+  // Never forward a protocol to the file reader or let a local link navigate the main window.
+  if (/^file:\/\/\//i.test(url)) url = url.slice(7)
+  else if (/^[a-z][\w+.-]*:/i.test(url) && !/^[a-z]:[\\/]/i.test(url)) return
+  if (!url || /^(?:[\\/]{2}|#|\?)/.test(url)) return
+  try {
+    return decodeURIComponent(url.split(/[?#]/, 1)[0]!).replace(/^\/(?=[a-z]:)/i, '')
+  } catch {
+    return url
+  }
+}
+
+function renderInline(text: string, open: ((path: string) => void) | null): ReactNode[] {
   const out: ReactNode[] = []
   let last = 0
   for (const match of text.matchAll(INLINE)) {
@@ -191,13 +204,22 @@ function renderInline(text: string): ReactNode[] {
       if (link === null) {
         out.push(token)
       } else {
+        const url = link[2] ?? ''
+        const external = /^https?:\/\//i.test(url)
+        const local = !external && open ? localTarget(url) : undefined
+        if (!external && !local) {
+          out.push(link[1])
+          continue
+        }
         out.push(
           <a
             key={index}
-            href={link[2]}
+            href={external ? url : '#'}
+            title={local}
             onClick={(event) => {
               event.preventDefault()
-              openExternal(link[2] ?? '')
+              if (external) openExternal(url)
+              else if (local) open?.(local)
             }}
           >
             {link[1]}
@@ -237,6 +259,7 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
 }
 
 export function Markdown({ text }: { text: string }) {
+  const open = useContext(OpenFileContext)
   const blocks = useMemo(() => parseMarkdown(text), [text])
   return (
     <div className="md">
@@ -245,10 +268,10 @@ export function Markdown({ text }: { text: string }) {
         if (block.kind === 'hr') return <hr key={index} />
         if (block.kind === 'heading') {
           const Tag = (`h${Math.min(block.level + 1, 6)}`) as 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
-          return <Tag key={index}>{renderInline(block.text)}</Tag>
+          return <Tag key={index}>{renderInline(block.text, open)}</Tag>
         }
         if (block.kind === 'list') {
-          const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item)}</li>)
+          const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item, open)}</li>)
           return block.ordered ? <ol key={index}>{items}</ol> : <ul key={index}>{items}</ul>
         }
         if (block.kind === 'table') {
@@ -262,7 +285,7 @@ export function Markdown({ text }: { text: string }) {
                 <thead>
                   <tr>
                     {block.header.map((cell, cellIndex) => (
-                      <th key={cellIndex} style={alignStyle(cellIndex)}>{renderInline(cell)}</th>
+                      <th key={cellIndex} style={alignStyle(cellIndex)}>{renderInline(cell, open)}</th>
                     ))}
                   </tr>
                 </thead>
@@ -270,7 +293,7 @@ export function Markdown({ text }: { text: string }) {
                   {block.rows.map((row, rowIndex) => (
                     <tr key={rowIndex}>
                       {row.map((cell, cellIndex) => (
-                        <td key={cellIndex} style={alignStyle(cellIndex)}>{renderInline(cell)}</td>
+                        <td key={cellIndex} style={alignStyle(cellIndex)}>{renderInline(cell, open)}</td>
                       ))}
                     </tr>
                   ))}
@@ -280,14 +303,14 @@ export function Markdown({ text }: { text: string }) {
           )
         }
         if (block.kind === 'quote') {
-          return <blockquote key={index}>{renderInline(block.text)}</blockquote>
+          return <blockquote key={index}>{renderInline(block.text, open)}</blockquote>
         }
         return (
           <p key={index}>
             {block.text.split('\n').map((line, lineIndex) => (
               <Fragment key={lineIndex}>
                 {lineIndex > 0 ? <br /> : null}
-                {renderInline(line)}
+                {renderInline(line, open)}
               </Fragment>
             ))}
           </p>

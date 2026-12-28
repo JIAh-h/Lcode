@@ -35,6 +35,7 @@ import { createApprovalService } from "@lcode/approval";
 import { initLogger, log } from "./logger.ts";
 import { initAutoUpdate, registerUpdateIpc } from "./updater.ts";
 import { hideToTray, installAutomation, stopAutomation } from './automation.ts'
+import { installPreviewHost } from './preview-host.ts'
 import { browserDriver } from './ui-browser.ts'
 import { windowsDriver, type Image as UiImage } from '@lcode/tool-ui'
 import { createWebFetcher } from "@lcode/web-fetch";
@@ -247,6 +248,7 @@ async function nativeCloseDecision(
 }
 
 let uiPreviewWindow: BrowserWindow | undefined
+const previews = installPreviewHost(() => uiPreviewWindow, agentRuntime)
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     show: !process.argv.includes('--automation-tray'),
@@ -390,6 +392,10 @@ function createMainWindow(): BrowserWindow {
     });
   }
   uiPreviewWindow = win
+  win.webContents.on('did-start-navigation', (_event, _url, inPlace, main) => {
+    if (main && !inPlace) previews.clear()
+  })
+  win.once('closed', previews.clear)
   win.once('closed', () => { if (uiPreviewWindow === win) uiPreviewWindow = undefined })
   return win;
 }
@@ -1743,6 +1749,7 @@ function pluginRef(input: unknown): PluginRef {
  */
 function declarePluginAssetScheme(): void {
   protocol.registerSchemesAsPrivileged([
+    { scheme: 'lcode-preview', privileges: { standard: true, secure: true } },
     {
       scheme: 'lcode-plugin',
       privileges: {
@@ -2391,6 +2398,7 @@ ipcMain.handle("lcode:workspace-trust.set", async (_e: IpcMainInvokeEvent, input
     ? await rt.ctx.get("sandbox").releaseWorkspace!(workspace)
     : undefined;
   rt.ctx.get("workspaceTrust").setTrusted(workspace, trusted);
+  if (!trusted) previews.revoke()
   /*
    * 取消信任要同时收回 web 工具的域名授权：否则目录已不可信，之前批准的域名
    * 仍可静默搜索/抓取。审计历史保留，便于事后复盘。

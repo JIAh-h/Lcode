@@ -114,6 +114,9 @@ importers:
       '@lcode/tool-ui':
         specifier: workspace:*
         version: link:../../packages/interaction/tool-ui
+      '@lcode/util':
+        specifier: workspace:*
+        version: link:../../packages/util
       '@lcode/web-fetch':
         specifier: workspace:^
         version: link:../../packages/web/web-fetch

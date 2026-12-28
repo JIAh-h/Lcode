@@ -1,8 +1,20 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { Markdown, parseMarkdown } from './Markdown.tsx'
+import { OpenFileContext } from '../store/previewDesk.ts'
 
 describe('Markdown', () => {
+  it('本地链接只走预览入口，其他协议不能成为可导航链接', () => {
+    const html = renderToStaticMarkup(
+      <OpenFileContext.Provider value={() => {}}>
+        <Markdown text={'[图](file:///D:/out/a%20b.svg) [脚本](javascript:test) [远程](file://host/share)'} />
+      </OpenFileContext.Provider>,
+    )
+    expect(html).toContain('title="D:/out/a b.svg"')
+    expect(html.match(/<a /g)).toHaveLength(1)
+    expect(html).not.toMatch(/href="(?:file|javascript):/)
+  })
+
   it('解析标题、列表与围栏代码块', () => {
     const blocks = parseMarkdown('# 标题\n\n- 一\n- 二\n\n```ts\nconst a = 1\n```')
     expect(blocks.map((block) => block.kind)).toEqual(['heading', 'list', 'code'])

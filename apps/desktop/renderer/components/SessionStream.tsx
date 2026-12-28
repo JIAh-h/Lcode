@@ -12,7 +12,10 @@ import { ToolCard, type ToolCardCall } from './ToolCard.tsx'
 import { ApprovalCard } from './ApprovalCard.tsx'
 import { ActivitySummary, LiveActivity } from './TurnActivity.tsx'
 import { activeActivity, pairCalls, turnEntries } from '../store/turnActivity.ts'
-import { EditedFilesCard, type EditedFile, type EditedFileHunk } from './EditedFilesCard.tsx'
+import { EditedFilesCard } from './EditedFilesCard.tsx'
+import { outputsByMessage, fileKey } from '../store/outputs.ts'
+import type { PreviewDesk } from '../store/previewDesk.ts'
+import { OutputPreview } from './OutputPreview.tsx'
 import { TurnNavigator, type TurnAnchor } from './TurnNavigator.tsx'
 import { ComposerBar, type Attachment, type ComposerSendInput, type ImageAttachment } from './ComposerBar.tsx'
 
@@ -462,6 +465,7 @@ function blocksToText(content: string | readonly ContentBlock[]): string {
 
 
 export function SessionStream({
+  previews,
   sessionId,
   retrySignal,
   onSendStateChange,
@@ -471,6 +475,7 @@ export function SessionStream({
   onJumpChange,
   jumpRef,
 }: {
+  readonly previews?: PreviewDesk | undefined
   readonly sessionId: string
   /** 递增时执行一次“重试最后一轮”（供 /retry 使用） */
   readonly retrySignal?: number | undefined
@@ -800,7 +805,7 @@ export function SessionStream({
   // 新内容到达时贴底；用户主动向上翻阅后不打断
   useEffect(() => {
     scrollToBottomIfFollowing()
-  }, [events.length, streamingActive])
+  }, [events.length, streamingActive, previews?.inline?.doc?.version, previews?.inline?.userSeq])
 
   /** 「回到底部」按钮交给父组件渲染（输入框上方状态条），这里只同步可见性 */
   useEffect(() => {
@@ -927,6 +932,8 @@ export function SessionStream({
     }
     return out
   }, [timeline])
+  const outputs = useMemo(() => outputsByMessage(withoutRewoundTurns(events), sessionId,
+    new Set(blocks.map(b => b.user?.seq ?? 0))), [events, blocks, sessionId])
   const hiddenCount = Math.max(0, blocks.length - visibleLimit)
   const visibleBlocks = hiddenCount === 0 ? blocks : blocks.slice(hiddenCount)
 
@@ -1466,87 +1473,9 @@ export function SessionStream({
         const editingTurn =
           block.user !== null && editingSeq !== null && block.user.seq === editingSeq
         const entries = turnEntries(block.events, results)
-        /*
-         * 被编辑的文件是**产物**，不是过程（docs/10，仿 DSH）：
-         * edit/write 的 diff 卡片聚合后渲染在回复末尾。
-         *
-         * **必须从原始 `events` 收集，不能用 `block.events`**：`timeline`
-         * 只保留 user/assistant/tool/`call`/approval 四类，`tool/result`
-         * 根本不在里面——diff 的 meta 恰恰挂在 `tool/result` 上。
-         * 用 block.events 的话产物卡片永远不出现（实测踩过：改了 README
-         * 却没有产物卡）。
-         *
-         * 归属这一轮的方式：按 seq 区间（本轮用户消息 seq 之后、下一轮
-         * 用户消息 seq 之前）。seq 是日志单调递增的，比按 turn 字段更直接。
-         */
-        const turnStartSeq = block.user?.seq ?? 0
-        const nextBlock = visibleBlocks[index + 1]
-        const turnEndSeq = nextBlock?.user?.seq ?? Number.POSITIVE_INFINITY
-        /*
-         * **按文件路径聚合**（不是每次 write/edit 各列一行）。
-         *
-         * 一次任务里同一文件常被写一次、再改两三次——实测 README.md 就出现了
-         * 三行（+262-0 / +19-13 / +8-6）。用户关心的是"这一轮动了哪些文件、
-         * 净变化多少"，逐次罗列既冗余又看不出总量。
-         *
-         * 聚合规则：
-         * - 同一路径只留一条，additions/deletions 累加；
-         * - kind：只要有一次 create 就记 create，否则 modify；
-         * - hunks 按出现顺序拼接，悬停时能看到全部改动。
-         */
-        const byPath = new Map<string, { path: string; kind: string; additions: number; deletions: number; hunks: EditedFileHunk[]; seq: number }>()
-        for (const event of events) {
-          if (event.type !== 'tool/result') continue
-          if (event.seq <= turnStartSeq || event.seq >= turnEndSeq) continue
-          const meta = (event.data as { readonly meta?: unknown }).meta
-          if (typeof meta !== 'object' || meta === null) continue
-          const record = meta as Record<string, unknown>
-          if (record['card'] !== 'diff' || !Array.isArray(record['changes'])) continue
-          const rawHunks = record['hunks']
-          const hunks: EditedFileHunk[] = Array.isArray(rawHunks)
-            ? rawHunks.flatMap((value) => {
-                if (typeof value !== 'object' || value === null) return []
-                const hunk = value as Record<string, unknown>
-                const oldLines = Array.isArray(hunk['oldLines']) ? (hunk['oldLines'] as unknown[]).map((line) => String(line)) : []
-                const newLines = Array.isArray(hunk['newLines']) ? (hunk['newLines'] as unknown[]).map((line) => String(line)) : []
-                return oldLines.length > 0 || newLines.length > 0 ? [{ oldLines, newLines }] : []
-              })
-            : []
-          for (const value of record['changes'] as readonly unknown[]) {
-            if (typeof value !== 'object' || value === null) continue
-            const item = value as Record<string, unknown>
-            if (typeof item['path'] !== 'string' || typeof item['kind'] !== 'string') continue
-            const path = item['path']
-            const additions = typeof item['additions'] === 'number' ? item['additions'] : 0
-            const deletions = typeof item['deletions'] === 'number' ? item['deletions'] : 0
-            const existing = byPath.get(path)
-            if (existing === undefined) {
-              byPath.set(path, {
-                path,
-                kind: item['kind'],
-                additions,
-                deletions,
-                hunks: [...hunks],
-                seq: event.seq,
-              })
-              continue
-            }
-            existing.additions += additions
-            existing.deletions += deletions
-            // create 优先：先建后改的文件本质仍是"本轮新建的"
-            if (item['kind'] === 'create') existing.kind = 'create'
-            existing.hunks.push(...hunks)
-          }
-        }
-        const editedFiles: EditedFile[] = [...byPath.values()].map((entry) => ({
-          path: entry.path,
-          kind: entry.kind,
-          additions: entry.additions,
-          deletions: entry.deletions,
-          ...(entry.hunks.length === 0 ? {} : { hunks: entry.hunks }),
-          seq: entry.seq,
-          sessionId,
-        }))
+        const userSeq = block.user?.seq ?? 0
+        const inline = previews?.inline?.userSeq === userSeq && previews.inline.file.sessionId === sessionId ? previews.inline : null
+        const editedFiles = [...(outputs.get(userSeq)?.values() ?? [])].filter(file => !inline || fileKey(file.path) !== fileKey(inline.file.path))
         return (
           <div className="turn" key={block.key} data-turn-key={block.user?.seq}>
             {block.user !== null ? renderMessage(block.user) : null}
@@ -1554,12 +1483,10 @@ export function SessionStream({
               ? renderProcessEvent(entry.event)
               : <ActivitySummary key={sessionId + '-' + entry.calls[0]!.seq} group={entry} renderCall={renderProcessEvent} />)}
             {/*
-              * 产物卡片**整轮结束后**才出现（运行中不显示）。
-              *
-              * 模型回复途中会陆续写文件；实时显示的话，卡片会在正文还没说完时
-              * 就跳出来、数字还在变，读起来像"结论插在过程中间"。产物是**结果**，
-              * 该跟在完整回复之后——用 `!blockRunning` 压住，等这一轮收尾。
+              * 可交互的主产物在写入成功后即可查看。其余改动等本轮结束再归并展示，
+              * 避免把仍在变化的文件统计插进流式回复。
               */}
+            {!editingTurn && inline && previews && <OutputPreview desk={previews} tab={inline} inline/>}
             {!editingTurn && !blockRunning && editedFiles.length > 0 && <EditedFilesCard files={editedFiles} />}
           </div>
         )

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
+import { OpenFileContext } from '../store/previewDesk.ts'
 import type { ReactNode } from 'react'
 import { t } from '../i18n/index.ts'
 import { buildFileTree, collectDirectoryMarks, countFiles, type FileTreeNode } from '../utils/file-tree.ts'
-import { workspaceInfoBridge, type FilePreviewResult, type GitFileKind } from '../store/sessionBridge.ts'
+import { workspaceInfoBridge, type GitFileKind } from '../store/sessionBridge.ts'
 
 export interface FileMarker {
   readonly kind: GitFileKind
@@ -16,13 +17,9 @@ interface FileTreeProps {
   readonly epoch: number
 }
 
-const PREVIEW_KB = 256
-
-/**
- * 右侧「文件」面板：整个工作区的文件树（Git 仓库遵守 .gitignore），
- * 点击文件就地展开只读预览。与「变更」互补：这里是全貌，那边是差异。
- */
+/** 与消息卡片共用文件标签，目录仍遵守 Git 排除规则。 */
 export function FileTree({ workspace, markers, epoch }: FileTreeProps) {
+  const openFile = useContext(OpenFileContext)
   const [nodes, setNodes] = useState<readonly FileTreeNode[] | null>(null)
   const [total, setTotal] = useState(0)
   const [truncated, setTruncated] = useState(false)
@@ -30,10 +27,6 @@ export function FileTree({ workspace, markers, epoch }: FileTreeProps) {
   const [error, setError] = useState<string | null>(null)
   const [localEpoch, setLocalEpoch] = useState(0)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const [selected, setSelected] = useState<string | null>(null)
-  const [preview, setPreview] = useState<FilePreviewResult | null>(null)
-  const [previewState, setPreviewState] = useState<'loading' | 'ready' | 'error'>('ready')
-  const [previewError, setPreviewError] = useState('')
 
   useEffect(() => {
     const bridge = workspaceInfoBridge()
@@ -66,37 +59,7 @@ export function FileTree({ workspace, markers, epoch }: FileTreeProps) {
   // 换工作区后旧的展开/选中状态没有意义
   useEffect(() => {
     setExpanded(new Set())
-    setSelected(null)
-    setPreview(null)
   }, [workspace])
-
-  useEffect(() => {
-    if (selected === null) {
-      setPreview(null)
-      return
-    }
-    const bridge = workspaceInfoBridge()
-    if (bridge === undefined) return
-    let alive = true
-    setPreviewState('loading')
-    setPreviewError('')
-    setPreview(null)
-    void bridge
-      .readFile({ workspace, path: selected })
-      .then((result) => {
-        if (!alive) return
-        setPreview(result)
-        setPreviewState('ready')
-      })
-      .catch((cause: unknown) => {
-        if (!alive) return
-        setPreviewState('error')
-        setPreviewError(cause instanceof Error ? cause.message : t('读取文件失败'))
-      })
-    return () => {
-      alive = false
-    }
-  }, [selected, workspace])
 
   const toggleDir = (path: string): void => {
     setExpanded((current) => {
@@ -105,9 +68,6 @@ export function FileTree({ workspace, markers, epoch }: FileTreeProps) {
       else next.add(path)
       return next
     })
-  }
-  const toggleFile = (path: string): void => {
-    setSelected((current) => (current === path ? null : path))
   }
 
   // 目录本身没有 Git 状态，由子孙文件聚合出来，否则看不出改动埋在哪个目录
@@ -119,7 +79,7 @@ export function FileTree({ workspace, markers, epoch }: FileTreeProps) {
   const rows: ReactNode[] = []
   const renderLevel = (level: readonly FileTreeNode[], depth: number): void => {
     for (const node of level) {
-      const open = node.dir ? expanded.has(node.path) : selected === node.path
+      const open = node.dir && expanded.has(node.path)
       const marker = node.dir ? undefined : markers.get(node.path)
       const dirKind = node.dir ? dirMarks.get(node.path) : undefined
       rows.push(
@@ -131,12 +91,12 @@ export function FileTree({ workspace, markers, epoch }: FileTreeProps) {
           tabIndex={0}
           title={node.path}
           aria-expanded={node.dir ? open : undefined}
-          onClick={() => (node.dir ? toggleDir(node.path) : toggleFile(node.path))}
+          onClick={() => (node.dir ? toggleDir(node.path) : openFile?.(node.path))}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault()
             if (node.dir) toggleDir(node.path)
-            else toggleFile(node.path)
+            else openFile?.(node.path)
           }}
         >
           <span className="ftchev" aria-hidden="true">{node.dir ? (open ? '▾' : '▸') : ''}</span>
@@ -149,29 +109,6 @@ export function FileTree({ workspace, markers, epoch }: FileTreeProps) {
       )
       if (node.dir) {
         if (open) renderLevel(node.children, depth + 1)
-      } else if (selected === node.path) {
-        rows.push(
-          <div className="ftpreview" key={`${node.path}#preview`}>
-            <div className="ftpreview-head">
-              <span className="ftpreview-path mono" title={node.path}>{node.path}</span>
-              {preview !== null ? <span>{formatBytes(preview.size)}</span> : null}
-            </div>
-            {previewState === 'loading' ? (
-              <div className="ftnote">{t('正在读取文件…')}</div>
-            ) : previewState === 'error' ? (
-              <div className="ftnote ftnote-error">{previewError}</div>
-            ) : preview === null ? null : preview.binary ? (
-              <div className="ftnote">{t('二进制文件，无法预览')}</div>
-            ) : preview.text === '' ? (
-              <div className="ftnote">{t('空文件')}</div>
-            ) : (
-              <>
-                <pre className="ftcode mono">{preview.text}</pre>
-                {preview.truncated ? <div className="ftnote">{t('文件过大，只显示前 {n} KB', { n: PREVIEW_KB })}</div> : null}
-              </>
-            )}
-          </div>,
-        )
       }
     }
   }
@@ -203,10 +140,4 @@ export function FileTree({ workspace, markers, epoch }: FileTreeProps) {
       )}
     </>
   )
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
