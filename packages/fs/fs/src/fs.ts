@@ -61,6 +61,8 @@ export interface FsEditResult {
 
 export interface FsGlobResult {
   readonly paths: readonly string[]
+  /** 遍历中无法读取的子项数。指定的起点不可读时直接返回错误。 */
+  readonly skipped?: number
   /** 是否因为 `maxResults` 而截断——**必须显式标注**，不能让模型以为看到了全部（M-TOOL-03） */
   readonly truncated: boolean
   readonly total: number
@@ -77,6 +79,7 @@ export interface FsGrepMatch {
 
 export interface FsGrepResult {
   readonly matches: readonly FsGrepMatch[]
+  readonly skipped?: number
   readonly truncated: boolean
   readonly total: number
 }
@@ -158,6 +161,7 @@ export interface FsService {
    * （且没开 `replaceAll`）都算失败。猜一个位置去改，是"看起来成功但改错了地方"的来源。
    */
   edit(input: FsEditInput): Promise<FsEditResult>
+  /** 单独的 * 列出目录直接子项（含文件夹），递归匹配请用 ** 开头的模式。 */
   glob(pattern: string, opts?: FsGlobOpts): Promise<FsGlobResult>
   grep(pattern: string, opts?: FsGrepOpts): Promise<FsGrepResult>
   stat(path: string): Promise<FsStat>

@@ -46,6 +46,7 @@ import {
 } from "@lcode/web-search";
 import type { ApprovalChannel, ApprovalRequest } from "@lcode/approval";
 import type { ApprovalResult, ContentBlock } from "@lcode/session";
+import { activeStream, publicDelta } from "./public-stream.ts";
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL ?? "http://localhost:5173";
 
@@ -2235,10 +2236,10 @@ async function ensureSessionWatch(sessionId: string): Promise<void> {
   const rt = await agentRuntime();
   const dispose = rt.watchSession(sessionId, (event) => {
     if (event.type === "assistant/chunk") {
+      const delta = publicDelta(event);
+      if (!delta) return;
       const list = pendingChunks.get(sessionId) ?? [];
-      // IPC 契约传的是 `StreamChunk[]`。`event.data` 还包含只属于持久化日志的
-      // turn/step 包装；把整层包装发过去会让 renderer 按 `chunk.type` 读取时永远得不到文本。
-      list.push(event.data.chunk);
+      list.push(delta);
       pendingChunks.set(sessionId, list);
       if (chunkTimer === null)
         chunkTimer = setTimeout(flushChunks, CHUNK_FLUSH_MS);
@@ -2448,6 +2449,7 @@ ipcMain.handle(
       // 直接回整个 meta 会让渲染层读不到 workspace/title（标题栏显示“未设置工作区/未命名会话”）。
       meta: meta.header,
       history,
+      stream: activeStream(allEvents),
       events: windowed.events,
       /** 更早还有内容：界面据此决定是否显示"加载更早" */
       has_more_events: windowed.hasMore,

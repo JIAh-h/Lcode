@@ -134,6 +134,8 @@ describe('code-index-local', () => {
     )
     expect(calls[0]).toEqual({ workspace: '/repo/web', query: 'login', limit: 20 })
     expect(result.results).toEqual([])
+    expect(result.hint).toContain('没有命中')
+    expect(result.hint).not.toContain('索引未建')
   })
 
   it('未配置时给出可操作错误；清除索引后搜索不可用', async () => {

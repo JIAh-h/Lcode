@@ -66,7 +66,7 @@ function cardType(call: ToolCardCall, result: ToolCardResult | undefined): CardT
   if (call.name === 'shell') return 'terminal'
   if (call.name === 'read') return 'read'
   if (call.name === 'write' || call.name === 'edit') return 'diff'
-  if (call.name === 'glob' || call.name === 'grep') return 'search'
+  if (call.name === 'glob' || call.name === 'grep' || call.name === 'code_search') return 'search'
   return 'generic'
 }
 
@@ -91,7 +91,7 @@ function cardLabel(card: CardType): string {
 function resultData(result: ToolCardResult | undefined): JsonRecord | null {
   if (result === undefined) return null
   const meta = record(result.meta)
-  if (meta !== null && Object.keys(meta).some((key) => key !== 'card')) return meta
+  if (meta !== null && Object.keys(meta).some((key) => key !== 'card' && key !== 'execution')) return meta
   return jsonRecord(textFromContent(result.message.content))
 }
 
@@ -102,18 +102,18 @@ function callArgs(call: ToolCardCall): JsonRecord | null {
 function summary(call: ToolCardCall, result: ToolCardResult | undefined, card: CardType): string {
   const args = callArgs(call)
   const data = resultData(result)
-  if (card === 'terminal') return String(data?.['description'] ?? args?.['description'] ??
-    (result === undefined ? t('命令执行中') : result.message.isError ? t('失败') : t('已完成')))
+  if (card === 'terminal') return String(data?.['description'] ?? args?.['description'] ?? args?.['command'] ??
+    (result === undefined ? t('命令执行中') : result.message.isError ? t('失败') : call.name))
   if (card === 'read') return String(data?.['path'] ?? args?.['path'] ?? t('文件内容'))
   if (card === 'diff') return String(data?.['path'] ?? args?.['path'] ?? t('文件变更'))
-  if (card === 'search') return String(args?.['pattern'] ?? args?.['path'] ?? t('匹配文件'))
+  if (card === 'search') return String(args?.['pattern'] ?? args?.['query'] ?? args?.['path'] ?? t('匹配文件'))
   if (card === 'web') return String(args?.['url'] ?? t('网页内容'))
   if (card === 'todo') {
     const items = Array.isArray(data?.['items']) ? (data['items'] as unknown[]) : Array.isArray(args?.['items']) ? (args['items'] as unknown[]) : []
     const done = items.filter((item) => record(item)?.['status'] === 'done').length
     return t('{done}/{total} 项已完成', { done, total: items.length })
   }
-  return String(data?.['summary'] ?? args?.['description'] ?? t('操作已完成'))
+  return String(data?.['summary'] ?? args?.['description'] ?? call.name)
 }
 
 function ReadBody({ data }: { readonly data: JsonRecord }): ReactNode {
@@ -180,6 +180,10 @@ function DiffBody({ data }: { readonly data: JsonRecord }): ReactNode {
 }
 
 function SearchBody({ data }: { readonly data: JsonRecord }): ReactNode {
+  const items = data['matches'] ?? data['paths'] ?? data['results']
+  if (Array.isArray(items) && !items.length) {
+    return <div className="toolcard-status">{String(data['hint'] ?? t('未找到匹配项'))}</div>
+  }
   if (Array.isArray(data['matches'])) {
     return (
       <div className="tool-search-body mono">
@@ -215,7 +219,7 @@ function TodoBody({ data }: { readonly data: JsonRecord }): ReactNode {
 
 function ResultBody({ card, result }: { readonly card: CardType; readonly result: ToolCardResult }): ReactNode {
   const data = resultData(result)
-  if (result.message.isError) {
+  if (result.message.isError || result.error) {
     return <pre className="toolcard-pre tool-error mono">{textFromContent(result.message.content)}</pre>
   }
   if (data === null) return <pre className="toolcard-pre mono">{textFromContent(result.message.content)}</pre>
@@ -238,7 +242,14 @@ export function ToolCard({ sessionId, call, result, resultSeq, initiallyExpanded
   const [bodyError, setBodyError] = useState<string | null>(null)
   const pending = result === undefined
   const proof = ['ui_test','plugin_call'].includes(call.name) ? uiProofsOf(result?.meta)[0] : undefined
-  const failed = result?.message.isError === true || proof?.status === 'failed'
+  const meta = record(result?.meta)
+  const terminal = card === 'terminal' ? resultData(result) : null
+  const skipped = meta?.['skipped']
+  const notice = terminal?.['timedOut'] ? t('超时') : terminal?.['aborted'] ? t('已中止')
+    : typeof terminal?.['exitCode'] === 'number' && terminal['exitCode'] !== 0 ? t('退出码 {n}', { n: terminal['exitCode'] })
+    : typeof skipped === 'number' && skipped > 0 ? t('有 {n} 个子项无法读取', { n: skipped })
+    : card === 'search' && meta?.['truncated'] === true ? t('已截断') : ''
+  const failed = result?.message.isError === true || !!result?.error || proof?.status === 'failed'
 
   const loadWhy = (): void => {
     const api = sessionBridge()
@@ -265,10 +276,11 @@ export function ToolCard({ sessionId, call, result, resultSeq, initiallyExpanded
   return (
     <article className={`toolcard toolcard-${card}${pending ? ' pending' : ''}${failed ? ' failed' : ''}`}>
       <button className="toolcard-head" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        <span className="toolcard-marker">{pending ? '…' : failed ? '!' : proof?.status === 'unverified' ? '–' : '✓'}</span>
+        <span className="toolcard-marker">{pending ? '…' : failed ? '!' : notice || proof?.status === 'unverified' ? '–' : '✓'}</span>
         <span className="toolcard-title">{proof || call.name === 'ui_test' ? t('界面验证') : cardLabel(card)}</span>
         <span className="toolcard-summary">{proof ? uiSummary(proof) : call.name === 'ui_test' ?
           String(callArgs(call)?.['target'] ?? '') : summary(call, result, card)}</span>
+        {notice && <span className="toolcard-notice">{notice}</span>}
         <span className="toolcard-chevron">{expanded ? '⌃' : '⌄'}</span>
       </button>
       {expanded && (

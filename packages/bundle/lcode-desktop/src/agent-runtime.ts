@@ -168,7 +168,7 @@ import type { InprocessSubagentService } from '@lcode/subagent-inprocess'
 import type { OrchestrationService } from '@lcode/orchestration'
 import type { SessionRoleService } from './session-roles.ts'
 import { createAsyncSubagentTool, createAwaitSubagentTool, createSubagentTool } from '@lcode/tool-subagent'
-import { createTaskPolicy, registerLocalOrchestration, taskPrompt } from '@lcode/orchestration-local'
+import { conversationGuidance, createTaskPolicy, registerLocalOrchestration, taskPrompt } from '@lcode/orchestration-local'
 import { registerSessionRoles } from './session-roles.ts'
 import { registerLocalWatchdog } from './watchdog.ts'
 import { createDispatchWorkerTool } from './tool-dispatch-worker.ts'
@@ -606,8 +606,11 @@ function mountToolingBundle(options: AgentRuntimeOptions, sessions: LocalSession
     try {
       const events = sessions.sessionServiceFor(sessionId).events()
       const task = deriveTaskProgress(events)
-      if (task) return [taskPrompt(events, task), renderTodoPrompt(task.todos)].filter(Boolean).join('\n\n')
-      return renderTodoPrompt(deriveChatTodos(events))
+      return [
+        conversationGuidance(events),
+        task ? taskPrompt(events, task) : '',
+        renderTodoPrompt(task?.todos ?? deriveChatTodos(events)),
+      ].filter(Boolean).join('\n\n')
     } catch {
       return ''
     }
@@ -1869,11 +1872,11 @@ const BASE_SYSTEM_PROMPT = [
   '',
   '## 怎么干活',
   '',
-  '- 需要看代码就用 read / glob / grep 去**真的读**，不要凭印象猜文件内容。',
-  '- **先定位，再精读**：不知道代码在哪时先试 `code_search`（语义召回，一次拿到相关片段）。',
-  '  反复换词 grep 又搜不到是最耗步数的做法；`grep` 适合已知确切标识符/查引用，不适合探索。',
-  '- **同一个文件不要反复整读**。已经读过的内容就在上下文里；需要另外几行用 offset/limit 精确取。',
-  '  实测长任务里大量步数消耗在"同一个文件读了三四遍"上，那不会带来新信息。',
+  '- 先理解用户要解决的问题。简单问答直接答，追问优先用对话、附件和已有结果。工作区和权限只决定可访问范围，不要求每轮检查仓库。',
+  '- 项目事实必须有依据。缺什么查什么：已知路径用 read，已知标识符用 grep，找文件用 glob。位置未知且有索引时可用 code_search。',
+  '- 复用已读且未变的内容，缺行时用 offset/limit。区分零匹配、路径错误、无权限和索引不可用。证据充分就停止探索，全面审查按用户指定的范围展开。',
+  '- 复杂或耗时任务，在首次工具调用的同一条回复里用简短正文说明方向。发现关键证据、改变方案或遇到阻碍时，说明已确认的事实和下一步。',
+  '- 不复述每次工具操作，不输出私下推理，不单独为汇报进度发起请求。最终答复说清结果、依据和未验证项。',
   '- 改代码用 edit（精确替换）或 write（整文件覆盖）。edit 要求 old 在文件里唯一出现，',
   '  不唯一时会报错并告诉你出现几次 —— 那是让你补充上下文，不是让你换一种改法。',
   '- 需要跑命令/测试用 shell。**退出码非 0 不代表工具坏了**，那是命令的结果',

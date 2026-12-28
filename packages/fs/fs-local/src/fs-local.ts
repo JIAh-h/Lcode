@@ -20,7 +20,7 @@ import type {
 import { canonicalPath, normalizePath } from '@lcode/fs'
 import { ERROR_CODES, LcodeErrorImpl } from '@lcode/util'
 import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
-import { mkdir, readFile, readdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 
@@ -218,14 +218,14 @@ export function createLocalFs(options: LocalFsOptions): FsService {
       const include = opts.include === undefined ? undefined : globToRegExp(opts.include)
 
       const all: string[] = []
-      await walk(base, (file) => {
+      const skipped = await walk(base, (file) => {
         const rel = normalizePath(relative(root, file))
         if (!matcher.test(rel) && !matcher.test(basename(rel))) return
         if (include !== undefined && !include.test(basename(rel)) && !include.test(rel)) return
         all.push(rel)
-      })
+      }, pattern === '*' && !include ? child => all.push(child) : undefined)
       all.sort()
-      return { paths: all.slice(0, max), truncated: all.length > max, total: all.length }
+      return { paths: all.slice(0, max), truncated: all.length > max, total: all.length, ...(skipped ? { skipped } : {}) }
     },
 
     async grep(pattern: string, opts: FsGrepOpts = {}): Promise<FsGrepResult> {
@@ -242,16 +242,11 @@ export function createLocalFs(options: LocalFsOptions): FsService {
 
       const matches: FsGrepResult['matches'][number][] = []
       let total = 0
-      await walk(base, (file) => {
+      const skipped = await walk(base, (file) => {
         const rel = normalizePath(relative(root, file))
         if (include !== undefined && !include.test(basename(rel)) && !include.test(rel)) return
-        let text: string
-        try {
-          if (binaryFile(file)) return
-          text = readFileSync(file, 'utf8')
-        } catch {
-          return // 二进制 / 读不动：跳过，不让一个文件毁掉整次搜索
-        }
+        if (binaryFile(file)) return
+        const text = readFileSync(file, 'utf8')
         const lines = text.split('\n')
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i]!
@@ -267,7 +262,7 @@ export function createLocalFs(options: LocalFsOptions): FsService {
           }
         }
       })
-      return { matches, truncated: total > matches.length, total }
+      return { matches, truncated: total > matches.length, total, ...(skipped ? { skipped } : {}) }
     },
 
     async stat(path: string): Promise<FsStat> {
@@ -401,24 +396,52 @@ function basename(p: string): string {
   return at < 0 ? p : p.slice(at + 1)
 }
 
-/** 深度优先遍历（跳过 `SKIP_DIRS`；不跟随符号链接，避免环路） */
-async function walk(dir: string, onFile: (file: string) => void): Promise<void> {
-  let entries: import('node:fs').Dirent[]
-  try {
-    entries = await readdir(dir, { withFileTypes: true })
-  } catch {
-    return // 读不动的目录（权限之类）直接跳过，不让它毁掉整次遍历
-  }
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue
-      await walk(full, onFile)
-    } else if (entry.isFile()) {
-      onFile(normalizePath(full))
+/** 起点允许单文件。仅跳过目录内无法访问的子项，起点有误必须明确告知调用方。 */
+async function walk(base: string, onFile: (file: string) => void, onChild?: (path: string) => void): Promise<number> {
+  let skipped = 0
+  async function visit(dir: string): Promise<void> {
+    let entries: import('node:fs').Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if (dir === base) throw error
+      skipped++
+      return
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      const full = normalizePath(join(dir, entry.name))
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) await visit(full)
+      } else if (entry.isFile()) {
+        try {
+          onFile(full)
+        } catch (error) {
+          if (!(error as NodeJS.ErrnoException).code) throw error
+          skipped++
+        }
+      }
     }
   }
+  try {
+    const info = await lstat(base)
+    if (info.isFile()) onFile(base)
+    else if (info.isDirectory() && onChild) {
+      for (const name of await readdir(base)) onChild(normalizePath(join(base, name)))
+    } else if (info.isDirectory()) await visit(base)
+    else throw invalid('搜索起点不是普通文件或目录', '请指定普通文件或目录，搜索不会跟随符号链接。')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw invalid(`搜索路径不存在：${base}`, '搜索路径不存在，请核对文件或目录。')
+    }
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw new LcodeErrorImpl({ code: ERROR_CODES.ET_ERROR, message: `无权搜索：${base}`, userMessage: '没有权限读取该搜索路径。', retryable: false, cause: error })
+    }
+    if (code === 'ET-INVALID_ARGS') throw error
+    throw ioFailed(`无法读取搜索路径：${base}`, error)
+  }
+  return skipped
 }
 
 /**

@@ -427,10 +427,7 @@ export function createCodeSearchTool(deps: CodeSearchToolDeps): ToolDefinition<C
       if (result.results.length === 0) {
         return {
           ...result,
-          hint:
-            '没有命中。若这个工作区还没建立索引（设置 → 代码索引），本条检索不会返回任何结果，' +
-            '此时应改用 grep（已知标识符）或 glob（找文件）继续，并在最终答复里说明索引未建。' +
-            '若索引已建，换个更具体的说法或改用 grep 精确匹配。',
+          hint: result.hint ?? '本次检索没有命中。需要更多依据时，可用 grep 核对标识符或 glob 定位文件。',
         }
       }
       return result

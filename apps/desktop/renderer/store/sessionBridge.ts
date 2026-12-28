@@ -63,6 +63,7 @@ export interface TrashEntry {
 
 export interface OpenedSession {
   readonly meta: SessionMeta
+  readonly stream?: { readonly through: number; readonly text: string; readonly reasoning: boolean }
   /** 首屏只包含最后若干轮（按 turn 边界切），更早的用 `history()` 补取 */
   readonly events: readonly SessionEvent[]
   /** 更早还有内容：决定是否显示"加载更早" */

@@ -85,8 +85,11 @@ export function taskPrompt(events: readonly SessionEvent[], progress = deriveTas
       '核实后优先原样运行匹配的检查命令，不要自行替换为包管理器别名或工作区内的同名脚本。'] : []),
     ...(progress.budget ? ['任务预算：' + JSON.stringify(progress.budget)] : []),
     ...progress.constraints.map(rule => '约束：' + rule),
-    ...(progress.automatic ? ['按用户原意执行。先核对项目脚本与现有修改。修复缺陷时尽量先复现，核对正常路径和边界值（如标志为真、假或缺失），缺少覆盖时在允许范围内补回归测试。复杂任务用 todo_write 规划，只在 tests 声明确定要运行的命令。最后一次修改后重跑同一组相关测试，检查遗漏和无关变更。不得自行提交、推送或发布。'] : []),
-    '按步骤推进，用 todo_write 更新计划，保留用户原定步骤的文字和顺序。不得绕过权限、扩大修改范围或把未验证的工作说成已完成。',
+    ...(progress.automatic ? [
+      '按独立交付目标计步。同一目标下的定位、跨文件修改和验证算一步，直接执行，不逐个操作写清单。多个独立目标或已有计划才用 todo_write，合并状态变更，tests 只声明确定要运行的命令。',
+      '核对项目脚本与现有修改。修复缺陷尽量先复现，覆盖正常和边界情况，允许时补回归测试。最后一次修改后重跑相关测试，检查遗漏和无关变更。不得自行提交、推送或发布。',
+    ] : ['按步骤推进，用 todo_write 更新计划。']),
+    '保留用户原定步骤的文字和顺序。不得绕过权限、扩大修改范围或把未验证的工作说成已完成。',
     '验收条件：' + JSON.stringify(progress.checks),
     '如有 commandSucceeded，请在最后一次改动后通过 shell 或已启用的项目检查插件在工作区根目录运行对应前台测试，必须遵守审批和用户限制。按项目约定验收时可先用 plugin_search 查找可用动作。',
     ...progress.warnings,

@@ -145,23 +145,52 @@ function globToRegExp(pattern) {
   return new RegExp(`^${out}$`)
 }
 
-async function walk(dir, onFile) {
-  let entries
-  try {
-    entries = await fsp.readdir(dir, { withFileTypes: true })
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue
-    const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue
-      await walk(full, onFile)
-    } else if (entry.isFile()) {
-      onFile(normalizePath(full))
+/** 起点允许单文件。仅跳过目录内无法访问的子项，起点有误必须明确告知调用方。 */
+async function walk(base, onFile, onChild) {
+  let skipped = 0
+  async function visit(dir) {
+    let entries
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if (dir === base) throw error
+      skipped++
+      return
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      const full = normalizePath(path.join(dir, entry.name))
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) await visit(full)
+      } else if (entry.isFile()) {
+        try {
+          onFile(full)
+        } catch (error) {
+          if (!error?.code) throw error
+          skipped++
+        }
+      }
     }
   }
+  try {
+    const info = await fsp.lstat(base)
+    if (info.isFile()) onFile(base)
+    else if (info.isDirectory() && onChild) {
+      for (const name of await fsp.readdir(base)) onChild(normalizePath(path.join(base, name)))
+    } else if (info.isDirectory()) await visit(base)
+    else throw invalid('搜索起点不是普通文件或目录', '请指定普通文件或目录，搜索不会跟随符号链接。')
+  } catch (error) {
+    const code = error?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw invalid(`搜索路径不存在：${base}`, '搜索路径不存在，请核对文件或目录。')
+    }
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw new FsError('ET-ERROR', `无权搜索：${base}`, '没有权限读取该搜索路径。')
+    }
+    if (code === 'ET-INVALID_ARGS') throw error
+    throw ioFailed(`无法读取搜索路径：${base}`, error)
+  }
+  return skipped
 }
 
 function binaryFile(file) {
@@ -265,14 +294,14 @@ async function glob(msg) {
   const matcher = globToRegExp(msg.pattern)
   const include = msg.include === undefined ? undefined : globToRegExp(msg.include)
   const all = []
-  await walk(base, (file) => {
+  const skipped = await walk(base, (file) => {
     const rel = normalizePath(path.relative(root, file))
     if (!matcher.test(rel) && !matcher.test(basename(rel))) return
     if (include !== undefined && !include.test(basename(rel)) && !include.test(rel)) return
     all.push(rel)
-  })
+  }, msg.pattern === '*' && !include ? child => all.push(child) : undefined)
   all.sort()
-  return { paths: all.slice(0, max), truncated: all.length > max, total: all.length }
+  return { paths: all.slice(0, max), truncated: all.length > max, total: all.length, ...(skipped ? { skipped } : {}) }
 }
 
 async function grep(msg) {
@@ -288,16 +317,11 @@ async function grep(msg) {
   const include = msg.include === undefined ? undefined : globToRegExp(msg.include)
   const matches = []
   let total = 0
-  await walk(base, (file) => {
+  const skipped = await walk(base, (file) => {
     const rel = normalizePath(path.relative(root, file))
     if (include !== undefined && !include.test(basename(rel)) && !include.test(rel)) return
-    let text
-    try {
-      if (binaryFile(file)) return
-      text = fs.readFileSync(file, 'utf8')
-    } catch {
-      return
-    }
+    if (binaryFile(file)) return
+    const text = fs.readFileSync(file, 'utf8')
     const lines = text.split('\n')
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index]
@@ -312,7 +336,7 @@ async function grep(msg) {
       }
     }
   })
-  return { matches, truncated: total > matches.length, total }
+  return { matches, truncated: total > matches.length, total, ...(skipped ? { skipped } : {}) }
 }
 
 async function stat(msg) {

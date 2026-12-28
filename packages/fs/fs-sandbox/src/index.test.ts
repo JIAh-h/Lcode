@@ -157,10 +157,15 @@ describe('fs-sandbox', () => {
     expect(readFileSync(file, 'utf8')).toBe('one\nthree\n')
 
     await expect(service.glob('**/*.ts')).resolves.toMatchObject({ paths: ['src/a.ts'], total: 1 })
+    await expect(service.glob('*')).resolves.toMatchObject({ paths: expect.arrayContaining([expect.stringMatching(/\/src$/)]) })
     await expect(service.grep('three', { include: '*.ts' })).resolves.toMatchObject({
       matches: [{ path: 'src/a.ts', line: 2, column: 1, text: 'three' }],
       total: 1,
     })
+    expect(await service.grep('three', { path: 'src/a.ts' })).toEqual(await service.grep('three', { path: 'src', include: 'a.ts' }))
+    expect((await service.grep('three', { path: 'src/a.ts', include: '*.md' })).total).toBe(0)
+    expect((await service.glob('*.ts', { path: 'src/a.ts' })).paths).toEqual(['src/a.ts'])
+    await expect(service.grep('three', { path: 'missing.ts' })).rejects.toThrow('路径不存在')
     await expect(service.stat('src/a.ts')).resolves.toMatchObject({ kind: 'file' })
     await expect(service.readdir('src')).resolves.toEqual(['a.ts'])
   })

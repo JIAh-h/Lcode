@@ -248,13 +248,14 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
     name: 'glob',
     effect: 'read',
     description:
-      '指定 path 和 pattern="*" 时只列该目录的直接子项（含文件夹），不递归。递归搜索文件请用 **/* 或 **/*.ts。返回的 truncated 表示结果被截断了 —— ' +
+      '单独用 pattern="*" 只列指定目录（默认工作区根）的直接子项，含文件夹。递归搜索文件请用 **/* 或 **/*.ts。返回的 truncated 表示结果被截断了 —— ' +
       '为 true 时请收窄模式，否则你会以为看到了全部。',
     card: 'search',
     presentationMeta: (_args, value) => {
-      const result = value as { paths?: unknown; truncated?: unknown; total?: unknown }
+      const result = value as { paths?: unknown; truncated?: unknown; total?: unknown; skipped?: unknown }
       return {
         paths: Array.isArray(result.paths) ? result.paths : [],
+        ...(typeof result.skipped === 'number' && result.skipped > 0 ? { skipped: result.skipped } : {}),
         truncated: result.truncated === true,
         total: typeof result.total === 'number' ? result.total : 0,
       }
@@ -274,12 +275,9 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
       const p = call.parsed as { pattern: string; path?: string; include?: string }
       const root = rootFor(opts)
       const path = p.path === undefined ? root : absolute(root, p.path)
-      if (p.path && p.pattern === '*' && p.include === undefined) {
-        const names = await fsFor(opts).readdir(path)
-        return { paths: names.slice(0, 200).map(name => normalizePath(resolve(path, name))), total: names.length, truncated: names.length > 200 }
-      }
       return (await fsFor(opts).glob(p.pattern, {
         path,
+        ...(p.pattern === '*' && p.include === undefined ? { maxResults: 200 } : {}),
         ...(p.include === undefined ? {} : { include: p.include }),
       })) as never
     },
@@ -290,16 +288,17 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
     name: 'grep',
     effect: 'read',
     description:
-      '在文件内容里搜正则，返回 path/line/column。\n' +
+      '在指定文件或目录内搜正则，返回 path/line/column。total=0 表示未命中，skipped 表示未能读取的子项数。\n' +
       '**适合**：已知确切标识符或字符串（`createContext`、`TODO:`）、查某符号的引用、确认某段文本是否存在。\n' +
       '**不适合**：不知道关键词时的探索式查找——反复换词 grep 又搜不到是最耗步数的做法，' +
       '这类问题应改用 `code_search` 做语义定位，再用 read 精读命中处。\n' +
       'truncated 为 true 表示结果被截断，请收窄 pattern 或加 path，否则你会误以为找全了。',
     card: 'search',
     presentationMeta: (_args, value) => {
-      const result = value as { matches?: unknown; truncated?: unknown; total?: unknown }
+      const result = value as { matches?: unknown; truncated?: unknown; total?: unknown; skipped?: unknown }
       return {
         matches: Array.isArray(result.matches) ? result.matches : [],
+        ...(typeof result.skipped === 'number' && result.skipped > 0 ? { skipped: result.skipped } : {}),
         truncated: result.truncated === true,
         total: typeof result.total === 'number' ? result.total : 0,
       }
@@ -309,7 +308,7 @@ export function createFsTools(deps: ToolFsDeps): readonly ToolDefinition[] {
       type: 'object',
       properties: {
         pattern: { type: 'string', description: '正则表达式' },
-        path: { type: 'string', description: '搜索起点（默认工作区根）' },
+        path: { type: 'string', description: '单个文件或目录，默认工作区根' },
         include: { type: 'string', description: '只搜匹配这个模式的文件' },
       },
       required: ['pattern'],

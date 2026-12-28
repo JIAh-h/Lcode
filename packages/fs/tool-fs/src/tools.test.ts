@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -117,6 +117,19 @@ describe('describeAction：策略层拿得到意图', () => {
     ])
     // 摘要要人能看懂，不是 JSON dump
     expect(seen[0]!.summary).toBe('写入 src/a.ts')
+  })
+
+  it('只列根目录时不递归，指定文件可直接搜索，起点错误传到模型侧', async () => {
+    mkdirSync(join(root, 'src'))
+    writeFileSync(join(root, 'src/a.ts'), 'const answer = 42')
+    const listing = await run('glob', { pattern: '*' })
+    expect(listing.value).toMatchObject({ total: 1, paths: [expect.stringMatching(/\/src$/)] })
+    expect((await run('glob', { pattern: '**/*.ts' })).value).toMatchObject({ paths: ['src/a.ts'] })
+    expect((await run('grep', { pattern: 'answer', path: 'src/a.ts' })).value).toMatchObject({ total: 1 })
+    expect((await run('glob', { pattern: '*', path: 'src/a.ts' })).value).toMatchObject({ paths: ['src/a.ts'] })
+    expect(await run('glob', { pattern: '*', path: 'missing' })).toMatchObject({
+      ok: false, meta: { diagnostic: expect.stringContaining('路径不存在') },
+    })
   })
 
   it('glob / grep 申报读取起点，未设置工作区时同样经过策略', async () => {

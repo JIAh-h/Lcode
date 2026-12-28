@@ -208,6 +208,21 @@ async function runTurn(rt: AgentRuntime, text = '把 parse.ts 换成结构化解
 }
 
 describe('A. 对话闭环：一句话 → 回复 → 落盘 → 可查', () => {
+  it('问答和追问复用现有模型请求，差异只放在消息尾部', async () => {
+    const rt = await makeRuntime([textScript, textScript])
+    const { session_id } = await rt.sessions.create({ cwd: '/repo/web' })
+    const { agent_id } = await rt.agents.create({ session_id })
+    await sendAndWait(rt, agent_id, '什么是微服务？')
+    await sendAndWait(rt, agent_id, '你觉得刚才的方案合理吗？')
+    const events = rt.sessions.sessionServiceFor(session_id).events()
+    const headers = events.filter(event => event.type === 'request/header')
+    expect(headers).toHaveLength(2)
+    expect(headers[0]!.data.tail).toContain('优先直接回答')
+    expect(headers[1]!.data.tail).toContain('结合已有对话')
+    expect(headers[0]!.data.header.system).toBe(headers[1]!.data.header.system)
+    expect(events.some(event => event.type === 'tool/call')).toBe(false)
+  })
+
   it('回放与实际请求一致，覆盖附件、单轮技能、压缩、回退和重启', async () => {
     const rt = await makeRuntime([textScript, textScript, textScript])
     const adapter = new ReplayLlmAdapter([textScript, textScript, textScript])

@@ -1299,35 +1299,33 @@ body.noside .side { display: none; }
 .ss-edit .cin { display: block; width: 100%; max-width: none; margin: 0; box-shadow: var(--sh-1); }
 .ss-edit .cin textarea { display: block; width: 100%; min-height: 54px; box-sizing: border-box; }
 .ss-edit .chint { margin-top: 6px; }
-/* 一轮 = 用户消息 + 可折叠的执行过程 + 最终回复 */
-.turn { display: flex; flex-direction: column; gap: 14px; }
-.turn-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-secondary); font-size: 11.5px; cursor: pointer; }
-.turn-toggle:hover { border-color: var(--border-strong); color: var(--text-primary); }
-.turn-toggle .chev { font-size: 9px; color: var(--text-muted); transition: transform 0.12s ease; }
-.turn-toggle.open .chev { transform: rotate(90deg); }
-.turn-toggle .spin { width: 9px; height: 9px; border: 1.5px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: turnspin 0.9s linear infinite; }
-@keyframes turnspin { to { transform: rotate(360deg); } }
-/*
- * 展开后的执行过程：不再是一整块灰色容器，而是融入会话背景的紧凑列表。
- * 只有文字/图标弱化成灰色；内部滚动 + 上下渐隐，视觉上像正常回复里的辅助信息。
- */
+/* 用户消息和公开说明按时间排列；同类操作就地展开，共用对话滚动条。 */
+.turn { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.turn-activity { min-width: 0; }
+.turn-summary {
+  display: inline-flex; align-items: center; max-width: 100%; text-align: left;
+  gap: 8px; padding: 4px 7px; margin: -2px 0 -2px -6px;
+  font-size: 12.5px; font-weight: 500; line-height: 19px; border-radius: 7px;
+  color: var(--text-secondary); background: transparent; border: 0; cursor: pointer;
+}
+.turn-summary:hover, .turn-summary:focus-visible { color: var(--text-primary); background: var(--bg-inset); }
+.turn-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.turn-summary svg { flex-shrink: 0; }
+.turn-summary svg:last-child { transition: transform .15s ease; }
+.turn-summary[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.turn-summary[aria-expanded=true] svg:first-child { color: var(--accent); }
 .turn-process {
-  padding: 0;
-  border: 0;
-  background: transparent;
+  display: flex; flex-direction: column; min-width: 0; margin: 8px 0 1px 8px;
+  border-left: 1px solid var(--border-strong); padding-left: 10px;
 }
-.turn-process-scroll {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  max-height: 154px; /* 5 × 30px 行：超出即在条内滚动，生成中自动跟随最新一步 */
-  padding: 2px 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 10px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 10px), transparent 100%);
+.turn-live { display: flex; align-items: center; gap: 10px; margin: -5px 0 0 5px; font-size: 12.5px; line-height: 21px; color: var(--accent); }
+.turn-live[data-phase=approval] { color: var(--text-primary); }
+.turn-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent); }
+.turn-elapsed { font-variant-numeric: tabular-nums; color: var(--text-secondary); font-size: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .turn-dot { animation: activity-pulse 1.6s ease-in-out infinite; }
+  @keyframes activity-pulse { 50% { opacity: .5; } }
 }
-.turn-process-scroll > * { flex: none; }
 .turn-process .toolcard { border: 0; border-radius: 6px; background: transparent; }
 .turn-process .toolcard + .toolcard { border-top: 0; }
 .turn-process .toolcard-head { min-height: 30px; padding: 4px 8px; gap: 6px; border-radius: 6px; }
@@ -1418,6 +1416,7 @@ body.noside .side { display: none; }
 .toolcard-head:hover { background: var(--bg-inset); }
 .toolcard-marker { width: 17px; flex: none; color: var(--state-running); font-weight: 700; text-align: center; }
 .toolcard.failed .toolcard-marker { color: var(--state-error); }
+.toolcard-notice { flex: none; color: var(--text-secondary); font-size: 12px; }
 .toolcard-title { flex: none; font-size: 12px; font-weight: 600; }
 .toolcard-summary { min-width: 0; flex: 1; overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .toolcard-chevron { flex: none; color: var(--text-muted); font-size: 13px; }

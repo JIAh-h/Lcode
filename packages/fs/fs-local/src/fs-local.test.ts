@@ -177,6 +177,24 @@ describe('edit：不唯一就报错、不猜（M-TOOL-02）', () => {
 })
 
 describe('glob / grep：截断必须显式标注', () => {
+  it('指定文件与限定目录得到相同匹配，过滤和截断都有效', async () => {
+    write('src/a.ts', 'const a = 1\nconst b = 2')
+    write('src/b.ts', 'const b = 3')
+    const file = { path: 'src/a.ts' }
+    const single = await fs.grep('const b', file)
+    expect(single).toEqual(await fs.grep('const b', { path: 'src', include: 'a.ts' }))
+    expect(single.matches).toEqual([{ path: file.path, line: 2, column: 1, text: 'const b = 2' }])
+    expect(await fs.grep('CONST', { ...file, caseSensitive: false, maxResults: 1 })).toMatchObject({ total: 2, truncated: true })
+    expect((await fs.grep('const', { ...file, include: '*.md' })).total).toBe(0)
+    expect((await fs.grep('not-here', file)).total).toBe(0)
+    expect((await fs.glob('**/*.ts', file)).paths).toEqual([file.path])
+  })
+
+  it('搜索起点缺失不能伪装成零匹配', async () => {
+    await expect(fs.grep('const', { path: 'missing.ts' })).rejects.toThrow('路径不存在')
+    await expect(fs.glob('*', { path: 'missing' })).rejects.toThrow('路径不存在')
+  })
+
   it('glob 按 maxResults 截断，truncated 与 total 都如实给出', async () => {
     for (let i = 0; i < 5; i++) write(`src/f${i}.ts`, 'x')
     const r = await fs.glob('**/*.ts', { maxResults: 2 })

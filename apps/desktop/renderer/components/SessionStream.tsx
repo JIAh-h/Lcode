@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { deriveResumePoint, deriveVisibleSurfaceItems, resumableEnd, withoutRewoundTurns } from '@lcode/session'
@@ -8,8 +8,10 @@ import { attachmentBridge, notifySessionChanged, openSessionSnapshot, type Opene
 import { t } from '../i18n/index.ts'
 import { Markdown } from './Markdown.tsx'
 import { toast } from './toast.ts'
-import { ToolCard, type ToolCardCall, type ToolCardResult } from './ToolCard.tsx'
-import { ApprovalCard, type ApprovalDecision } from './ApprovalCard.tsx'
+import { ToolCard, type ToolCardCall } from './ToolCard.tsx'
+import { ApprovalCard } from './ApprovalCard.tsx'
+import { ActivitySummary, LiveActivity } from './TurnActivity.tsx'
+import { activeActivity, pairCalls, turnEntries } from '../store/turnActivity.ts'
 import { EditedFilesCard, type EditedFile, type EditedFileHunk } from './EditedFilesCard.tsx'
 import { TurnNavigator, type TurnAnchor } from './TurnNavigator.tsx'
 import { ComposerBar, type Attachment, type ComposerSendInput, type ImageAttachment } from './ComposerBar.tsx'
@@ -378,45 +380,7 @@ function AttachmentImage({ block }: { readonly block: ImageBlock }) {
   )
 }
 
-/**
- * 从日志尾部恢复"当前还没收尾的步骤"已经流出的文本。
- *
- * 只收集最后一个 `assistant/message` 之后的 chunk；再往前的是已经完成并落盘的步骤，
- * 不应该重新塞进流式气泡。
- */
-function pendingStreamText(events: readonly SessionEvent[]): string {
-  let lastStart = -1
-  let lastEnd = -1
-  let lastAssistant = -1
-  for (let index = 0; index < events.length; index += 1) {
-    const event = events[index]
-    if (event === undefined) continue
-    if (event.type === 'turn/start') lastStart = index
-    if (event.type === 'turn/end') lastEnd = index
-    if (event.type === 'assistant/message') lastAssistant = index
-  }
-  if (lastStart < 0 || lastEnd > lastStart) return ''
-  const from = lastAssistant > lastStart ? lastAssistant + 1 : lastStart + 1
-  let text = ''
-  for (let index = from; index < events.length; index += 1) {
-    const event = events[index]
-    if (event?.type === 'assistant/chunk' && event.data.chunk.type === 'text-delta') {
-      text += event.data.chunk.text
-    }
-  }
-  return text
-}
-
-/** 日志里的流式文本与订阅期间缓存的 chunk 有重叠时，只补未覆盖的部分 */
-function mergeStreamText(base: string, extra: string): string {
-  if (base === '') return extra
-  if (extra === '') return base
-  const max = Math.min(base.length, extra.length)
-  for (let length = max; length > 0; length -= 1) {
-    if (base.endsWith(extra.slice(0, length))) return base + extra.slice(length)
-  }
-  return base + extra
-}
+interface PublicChunk { readonly seq: number; readonly type: string; readonly text?: string }
 
 /**
  * 只服务流式气泡的外部文本存储：chunk 追加不触发整棵会话树重渲染，
@@ -496,44 +460,6 @@ function blocksToText(content: string | readonly ContentBlock[]): string {
     .join('')
 }
 
-/**
- * 执行过程列表（固定 5 行高）。
- * 生成中新步骤超过可视行数时自动滚到最新；用户在列表内上翻即暂停跟随，回到底部恢复。
- */
-function TurnProcessList({
-  events,
-  running,
-  renderEvent,
-}: {
-  readonly events: readonly SessionEvent[]
-  readonly running: boolean
-  readonly renderEvent: (event: SessionEvent) => ReactNode
-}) {
-  const scrollRef = useRef<HTMLDivElement | null>(null)
-  const stickRef = useRef(true)
-  const count = events.length
-
-  useEffect(() => {
-    if (!running || !stickRef.current) return
-    const el = scrollRef.current
-    if (el === null) return
-    el.scrollTop = el.scrollHeight
-  }, [count, running])
-
-  const onScroll = (): void => {
-    const el = scrollRef.current
-    if (el === null) return
-    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
-  }
-
-  return (
-    <div className="turn-process">
-      <div className="turn-process-scroll" ref={scrollRef} onScroll={onScroll}>
-        {events.map(renderEvent)}
-      </div>
-    </div>
-  )
-}
 
 export function SessionStream({
   sessionId,
@@ -596,8 +522,7 @@ export function SessionStream({
    * 避免长会话一次创建上万个 DOM 节点；"加载更早"以倍增方式扩容。
    */
   const [visibleLimit, setVisibleLimit] = useState(40)
-  /** 用户手动展开/收起过的轮；未记录的轮默认在运行时展开、结束后收起 */
-  const [openBlocks, setOpenBlocks] = useState<Record<string, boolean>>({})
+  const [reasoning, setReasoning] = useState(false)
   /** 正在原位编辑的最新提问（seq）与草稿 */
   const [editingSeq, setEditingSeq] = useState<number | null>(null)
   const [draft, setDraft] = useState('')
@@ -627,7 +552,6 @@ export function SessionStream({
 
   useEffect(() => {
     setVisibleLimit(40)
-    setOpenBlocks({})
     setEditingSeq(null)
     setDraft('')
     setEditSeed({ attachments: [], images: [], skills: [] })
@@ -650,6 +574,7 @@ export function SessionStream({
   }, [paused, onPausedStateChange])
 
   function resetStreaming(): void {
+    setReasoning(false)
     streamStore.reset()
     setStreamingActive(false)
   }
@@ -677,7 +602,21 @@ export function SessionStream({
     let historyReady = false
     const buffered: SessionEvent[] = []
     /** 工作台挂载前的 chunk 先留着，open 回来后与日志里的流式事件去重合并 */
-    const bufferedChunks: string[] = []
+    const bufferedChunks: PublicChunk[] = []
+    // 分片和普通事件分别发送。序号早于历史快照或已落盘正文的迟到分片必须忽略。
+    let through = -1
+    function consumeChunks(chunks: readonly PublicChunk[]) {
+      let text = ''
+      let analyzing = false
+      for (const chunk of chunks) {
+        if (chunk.seq <= through) continue
+        through = chunk.seq
+        if (chunk.type === 'text-delta') text += chunk.text ?? ''
+        if (chunk.type === 'reasoning-delta') analyzing = true
+      }
+      if (analyzing) setReasoning(true)
+      appendStreaming(text)
+    }
     setEvents([])
     resetStreaming()
     showJumpRef.current = false
@@ -711,10 +650,19 @@ export function SessionStream({
          * 的"还没开轮"判断丢掉。日志里的 `assistant/chunk` 是权威：恢复当前步骤
          * 已经生成的文本，再与订阅期间缓存的 chunk 去重拼接。
          */
-        const fromLog = openNow ? pendingStreamText(unique) : ''
-        const restored = mergeStreamText(fromLog, bufferedChunks.join(''))
-        streamStore.set(restored)
-        if (openNow && restored !== '') setStreamingActive(true)
+        const stream = openedSession.stream
+        const boundary = unique.findLast(event => event.type === 'assistant/message' || event.type === 'turn/start' ||
+          event.type === 'request/header' || event.type === 'request/retry' || event.type === 'step/start')
+        through = Math.max(through, stream?.through ?? -1, boundary?.seq ?? -1)
+        if (openNow) {
+          if (stream && stream.through >= through) {
+            setReasoning(stream.reasoning)
+            streamStore.set(stream.text)
+            setStreamingActive(stream.text !== '')
+          }
+          consumeChunks(bufferedChunks)
+        }
+        bufferedChunks.length = 0
         historyReady = true
       })
       .catch((err: unknown) => {
@@ -738,7 +686,11 @@ export function SessionStream({
         setEvents((prev) => (prev.some((item) => item.seq === event.seq) ? prev : [...prev, event]))
       }
       // 事件落地后清掉流式缓冲：`assistant/message` 才是权威（06 §4.1 的不对称）
-      if (event.type === 'assistant/message') resetStreaming()
+      if (event.type === 'assistant/message' || event.type === 'turn/start' || event.type === 'request/header' ||
+          event.type === 'request/retry' || event.type === 'step/start') {
+        through = Math.max(through, event.seq)
+        resetStreaming()
+      }
       if (event.type === 'turn/start') {
         liveTurnRef.current = true
         setRunning(true)
@@ -753,24 +705,13 @@ export function SessionStream({
     })
 
     const stopChunks = api.onChunks((payload) => {
-      const record = payload as {
-        session_id?: string
-        chunks?: readonly { type: string; text?: string }[]
-      }
+      const record = payload as { session_id?: string; chunks?: readonly PublicChunk[] }
       if (!alive || record.session_id !== sessionId || record.chunks === undefined) return
-      const text = record.chunks
-        .filter((c) => c.type === 'text-delta')
-        .map((c) => c.text ?? '')
-        .join('')
       if (!historyReady) {
-        bufferedChunks.push(text)
-        return
+        for (const chunk of record.chunks) bufferedChunks.push(chunk)
+      } else if (liveTurnRef.current) {
+        consumeChunks(record.chunks)
       }
-      // 迟到的批次不再属于任何开着的轮：丢掉，别把已收尾的轮重新点亮
-      if (!liveTurnRef.current) return
-      setRunning(true)
-      setPaused(false)
-      appendStreaming(text)
     })
 
     /*
@@ -900,33 +841,9 @@ export function SessionStream({
   }, [events, failureEpoch, historyTurnFailed])
 
   const resumePoint = useMemo(() => running ? undefined : deriveResumePoint(events), [events, running])
-  const latestRequest = running && !streamingActive ? events.findLast(event =>
-    event.type === 'request/retry' || event.type === 'request/header' || event.type === 'turn/start' ||
-    event.type === 'assistant/chunk' || event.type === 'assistant/message') : undefined
+  const activity = running && !streamingActive ? activeActivity(events, reasoning) : null
   const shownError = !running && lastTurnFailed && !resumePoint ? t('本轮运行失败，请检查模型连接和配置。') : null
-  const toolResults = useMemo(() => {
-    const result = new Map<string, { readonly result: ToolCardResult; readonly seq: number }>()
-    for (const event of events) {
-      if (event.type !== 'tool/result') continue
-      result.set(event.data.message.toolCallId, {
-        result: {
-          message: event.data.message,
-          ...(event.data.meta === undefined ? {} : { meta: event.data.meta }),
-          ...(event.data.error === undefined ? {} : { error: event.data.error }),
-        },
-        seq: event.seq,
-      })
-    }
-    return result
-  }, [events])
-  const approvalDecisions = useMemo(() => {
-    const decisions = new Map<string, ApprovalDecision>()
-    for (const event of events) {
-      if (event.type !== 'approval/decided') continue
-      decisions.set(event.data.callId, { result: event.data.result, decidedBy: event.data.decidedBy })
-    }
-    return decisions
-  }, [events])
+  const { results, approvals } = useMemo(() => pairCalls(events), [events])
   /** 固定/屏蔽标记：last-write-wins，和主进程的投影规则一致 */
   /**
    * **加载更早的一页历史**（按轮边界切，见主进程的 session.history）。
@@ -992,7 +909,7 @@ export function SessionStream({
       event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'approval/asked'),
     [events],
   )
-  /** 按用户消息切轮：同一轮的工具调用、审批与中间回复归入「执行过程」 */
+  /** 按用户消息切轮，公开说明和操作保留各自在日志中的位置。 */
   const blocks = useMemo(() => {
     const out: { key: string; user: SessionEvent | null; events: SessionEvent[] }[] = []
     let current: (typeof out)[number] | null = null
@@ -1477,7 +1394,8 @@ export function SessionStream({
 
   const renderProcessEvent = (event: SessionEvent) => {
     if (event.type === 'tool/call') {
-      const finished = toolResults.get(event.data.callId)
+      const finished = results.get(event.seq)
+      if (!finished && activity?.pendingSeq === event.seq) return null
       const call: ToolCardCall = {
         seq: event.seq,
         callId: event.data.callId,
@@ -1485,7 +1403,7 @@ export function SessionStream({
         arguments: event.data.arguments,
         ...(event.data.card === undefined ? {} : { card: event.data.card }),
       }
-      return <ToolCard key={`tool-${event.seq}`} sessionId={sessionId} call={call} result={finished?.result} resultSeq={finished?.seq} />
+      return <ToolCard key={`tool-${event.seq}`} sessionId={sessionId} call={call} result={finished?.data} resultSeq={finished?.seq} />
     }
     if (event.type === 'approval/asked') {
       return (
@@ -1495,7 +1413,7 @@ export function SessionStream({
           action={event.data.action}
           basis={event.data.basis}
           impact={event.data.impact}
-          decision={approvalDecisions.get(event.data.callId)}
+          decision={approvals.get(event.seq)?.data}
         />
       )
     }
@@ -1547,12 +1465,7 @@ export function SessionStream({
         /** 正在编辑这一轮：隐藏它的执行过程与回复——它们马上会被撤回 */
         const editingTurn =
           block.user !== null && editingSeq !== null && block.user.seq === editingSeq
-        const final =
-          [...block.events]
-            .reverse()
-            .find(
-              (event) => event.type === 'assistant/message' && blocksToText(event.data.message.content) !== '',
-            ) ?? null
+        const entries = turnEntries(block.events, results)
         /*
          * 被编辑的文件是**产物**，不是过程（docs/10，仿 DSH）：
          * edit/write 的 diff 卡片聚合后渲染在回复末尾。
@@ -1634,39 +1547,12 @@ export function SessionStream({
           seq: entry.seq,
           sessionId,
         }))
-        const process = block.events.filter((event) => {
-          if (final !== null && event.seq === final.seq) return false
-          if (event.type !== 'tool/result') return true
-          /*
-           * diff 的结果已经从原始 events 收集过了（见上方 editedFiles），
-           * 这里只负责把它从"执行过程"里剔除——产物不该混在步骤列表里。
-           */
-          return false
-        })
-        const open = openBlocks[block.key] ?? blockRunning
         return (
           <div className="turn" key={block.key} data-turn-key={block.user?.seq}>
             {block.user !== null ? renderMessage(block.user) : null}
-            {!editingTurn && process.length > 0 && (
-              <button
-                type="button"
-                className={'turn-toggle' + (open ? ' open' : '')}
-                aria-expanded={open}
-                onClick={() => setOpenBlocks((prev) => ({ ...prev, [block.key]: !open }))}
-              >
-                <span className="chev">▸</span>
-                {blockRunning ? <span className="spin" /> : null}
-                <span>
-                  {blockRunning
-                    ? t('正在执行 · {n} 步', { n: process.length })
-                    : t('执行过程 · {n} 步', { n: process.length })}
-                </span>
-              </button>
-            )}
-            {!editingTurn && process.length > 0 && open && (
-              <TurnProcessList events={process} running={blockRunning} renderEvent={renderProcessEvent} />
-            )}
-            {!editingTurn && final !== null ? renderMessage(final) : null}
+            {!editingTurn && entries.map(entry => entry.kind === 'item'
+              ? renderProcessEvent(entry.event)
+              : <ActivitySummary key={sessionId + '-' + entry.calls[0]!.seq} group={entry} renderCall={renderProcessEvent} />)}
             {/*
               * 产物卡片**整轮结束后**才出现（运行中不显示）。
               *
@@ -1680,7 +1566,9 @@ export function SessionStream({
       })}
       {/* 流式增量：`assistant/message` 一到就被清掉，避免与权威内容重复显示 */}
       {streamingActive && <StreamingAssistant store={streamStore} onGrow={scrollToBottomIfFollowing} />}
-      {latestRequest?.type === 'request/retry' && <RetryStatus key={latestRequest.seq} event={latestRequest} />}
+      {activity?.retry
+        ? <RetryStatus key={activity.retry.seq} event={activity.retry} />
+        : activity && <LiveActivity phase={activity.phase} since={activity.since} />}
       {resumePoint && (
         <div className="ssmsg ss-assistant" role="status">
           <div className="ssbody">
@@ -1722,7 +1610,7 @@ function RetryStatus({ event }: { event: SessionEvent<'request/retry'> }) {
     return () => clearTimeout(timer)
   }, [now, deadline])
   const seconds = Math.ceil((deadline - now) / 1000)
-  if (seconds <= 0) return null
+  if (seconds <= 0) return <LiveActivity phase="waiting" since={deadline} />
   return <div className="ssmsg ss-assistant" role="status">
     <div className="ssbody">{code === 'EL-RATE_LIMITED' ? t('模型服务限流。') : t('模型服务暂时不可用。')}
       {t('{seconds} 秒后尝试第 {attempt}/{total} 次请求，暂停可取消等待。', { seconds, attempt, total: maxAttempts })}</div>

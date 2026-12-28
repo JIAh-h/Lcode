@@ -26,6 +26,16 @@ function markup(
 }
 
 describe('ToolCard structural snapshots', () => {
+  it('区分零匹配、不完整结果和未成功退出的命令', () => {
+    expect(markup('code_search', { query: 'login' }, { results: [] })).toContain('未找到匹配项')
+    const partial = markup('grep', {}, { matches: [], skipped: 2 })
+    expect(partial).toContain('有 2 个子项无法读取')
+    expect(partial).not.toContain('✓')
+    const shell = markup('shell', { command: 'pnpm test' }, { exitCode: 1 })
+    expect(shell).toContain('退出码 1')
+    expect(shell).not.toContain('✓')
+  })
+
   it('renders read cards with action title and numbered content', () => {
     const html = markup('read', { path: 'src/index.ts' }, {
       card: 'read',
