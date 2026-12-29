@@ -242,7 +242,7 @@ if (!process.versions.electron) {
       )
       await checkWall(62)
       await setOpacity(48)
-      console.log('Upgrade 1.0.0 -> 1.1.0 passed. New notification grant shown, media and opacity retained.')
+      console.log('Upgrade to 1.1.0 passed. New notification grant shown, media and opacity retained.')
       await has('.pc-card details')
       if (!(await js('document.querySelector(".pc-card details").open'))) await click('.pc-card summary')
       await click('.pc-component button')
@@ -253,6 +253,10 @@ if (!process.versions.electron) {
       await click('.pc-setting-nav button:nth-child(3)')
       await has('.bundle-toggle')
     } else {
+      const original = JSON.parse(fs.readFileSync(file, 'utf8')).data.members.find(
+        (m) => m.manifest.id === 'demo.wallpaper',
+      ).manifest.version
+      assert.notEqual(original, '1.1.0')
       await has('.pc-card details')
       assert.equal((await api('catalog')).items.filter((i) => i.active).length, 3)
       await checkWall(48)
@@ -260,7 +264,7 @@ if (!process.versions.electron) {
       await click('.pc-review footer .pc-primary')
       await answer(true)
       await until(async () =>
-        (await api('catalog')).items.some((i) => i.active && i.id === 'demo.wallpaper' && i.version === '1.0.0'),
+        (await api('catalog')).items.some((i) => i.active && i.id === 'demo.wallpaper' && i.version === original),
       )
       await checkWall(62)
       await click('.pc-remove')

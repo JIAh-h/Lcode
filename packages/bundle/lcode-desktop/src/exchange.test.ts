@@ -150,10 +150,10 @@ it('发布助手按依赖顺序成组启用、拒绝缺失和冲突，受保护�
     choices: { [app.id]: { 'hosting.release/draft': lab.id } },
   })
   const before = b.plugins.studio.automationPlan(app, 'draft')
-  expect(before.plugins).toContain('demo.gitlab@1.0.0')
+  expect(before.plugins).toContain('demo.gitlab@' + lab.version)
   await b.plugins.studio.bind(app, 'hosting.release/draft', hub.id)
   const after = b.plugins.studio.automationPlan(app, 'draft')
-  expect(after.plugins).toContain('demo.github@1.0.0')
+  expect(after.plugins).toContain('demo.github@' + hub.version)
   expect(after.fingerprint).not.toEqual(before.fingerprint)
   await apply({ action: 'remove', group: other })
   expect(b.plugins.list()).toHaveLength(0)
@@ -167,7 +167,7 @@ it('升级整套插件，保留原有本地组件，允许清理损坏的共享�
   await apply(importing(await pack(update, usage)))
   expect(b.plugins.studio.list().find((p) => p.id === wall.id)?.version).toBe('1.2.0')
   await apply({ action: 'rollback', group })
-  expect(b.plugins.studio.list().find((p) => p.id === wall.id)?.version).toBe('1.0.0')
+  expect(b.plugins.studio.list().find((p) => p.id === wall.id)?.version).toBe(wall.version)
   const installed = b.plugins.list().find((p) => p.id === wall.id && p.version === wall.version)!
   await writeFile(join(installed.installPath, 'index.js'), 'invalid')
   await expect(b.plugins.source(wall)).rejects.toThrow('修改')
@@ -192,7 +192,7 @@ it('拒绝自依赖、错误的服务版本和缺少提供方的更新', async (
   const plan = await api.inspect(req)
   expect(plan.issues.join()).toContain('不兼容')
   await expect(api.apply(req, plan.seal)).rejects.toThrow('不兼容')
-  expect(b.plugins.studio.automationPlan(app, 'draft').plugins).toContain('demo.git@1.0.0')
+  expect(b.plugins.studio.automationPlan(app, 'draft').plugins).toContain('demo.git@' + git.version)
 })
 it('篡改、来源变化、过期计划及数据库故障不会留下半套安装或丢失旧版', async () => {
   const usage = await source('usage'),

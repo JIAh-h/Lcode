@@ -107,7 +107,7 @@ if (!process.versions.electron) {
         await click(prefix + '[aria-label="启动插件"]:enabled')
         await until(select(prefix + '[aria-label="停用插件"]:enabled') + ' != null')
       }
-      await click('[data-extension="demo.release@1.0.0"] [aria-label="打开设置面板"]')
+      await click('[data-extension="demo.release@' + ref('release').version + '"] [aria-label="打开设置面板"]')
       await until(select(release) + '?.innerText.includes("多个提供方")')
       const picker = select(release + ' option[value="demo.gitlab"]') + '.parentNode'
       await js('(()=>{ const s=' + picker + '; s.value="demo.gitlab"; s.dispatchEvent(new Event("change",{bubbles:true})) })()')
@@ -160,7 +160,7 @@ if (!process.versions.electron) {
       await until(select(wall) + '?.innerText.includes("1.1.0")')
       await until('document.querySelector(".studio-wall")?.style.opacity === "0.62"')
       await api('plugins.activate', ref('wallpaper'))
-      await until(select(wall) + '?.innerText.includes("1.0.0")')
+      await until(select(wall) + '?.innerText.includes("' + ref('wallpaper').version + '")')
       await api('plugins.uninstall', newer)
       console.log('图片、WebM 解码、透明度、模糊、关闭和恢复、升级与回退通过')
       const set = (key, value) => api('studio.request', { op: 'change', ...ref('usage'), slot: 'settings.section', key, value })

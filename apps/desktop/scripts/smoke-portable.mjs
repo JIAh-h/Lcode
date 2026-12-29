@@ -29,11 +29,19 @@ const forbiddenUiTerms = [
 ]
 const jsonOutput = process.argv.includes('--json')
 
+// Install from the files actually shipped by each installer. Keep both snapshots inactive.
+async function installWallpaperExample(cdp, exe) {
+  const path = join(dirname(exe), 'resources', 'app', 'dist', 'skills', 'lcode-plugin-creator', 'templates', 'studio-wallpaper')
+  const { installed } = await cdp.eval(`window.lcode.plugins.install(${JSON.stringify({ path })})`)
+  if (installed.id !== 'demo.wallpaper') throw new Error('未安装预期的壁纸示例')
+  return installed.version
+}
+
 async function main() {
 try {
   if (unpacked) execFileSync('tar.exe', ['-xf', join(root, 'out', 'lcode-win32-x64.zip'), '-C', unpacked])
   const first = await launchPortable(previous || executable)
-  let sessionId
+  let sessionId, previousPlugin
   try {
     const cdp = await connect(first.port)
     try {
@@ -44,6 +52,7 @@ try {
         const expected = process.env.LCODE_TEST_PREVIOUS_VERSION ?? '0.1.10'
         if (oldVersion !== expected) throw new Error('预期从 ' + expected + ' 升级，实际版本 ' + oldVersion)
         report('正在用旧版写入测试数据 ' + oldVersion)
+        if (process.argv.includes('--upgrade-on-runner')) previousPlugin = await installWallpaperExample(cdp, previous)
       }
       if (!initial.bridge.session || !initial.bridge.model) throw new Error('portable preload 桥不完整')
       const hits = forbiddenUiTerms.filter((term) => initial.text.includes(term))
@@ -101,11 +110,16 @@ try {
       }
       report(`portable 重启持久化通过：${second.elapsedMs} ms`)
       if (process.argv.includes('--upgrade-on-runner')) {
+        const currentPlugin = await installWallpaperExample(cdp, executable)
         const catalog = await cdp.eval('window.lcode.plugins.catalog()')
-        if (!Array.isArray(catalog?.groups) || !Array.isArray(catalog?.items)) {
-          throw new Error('升级后无法读取插件中心与共享包记录')
+        const snapshots = catalog?.items?.filter(item => item.id === 'demo.wallpaper') ?? []
+        if (!Array.isArray(catalog?.groups) || previousPlugin === currentPlugin ||
+            !snapshots.some(item => item.version === previousPlugin) ||
+            !snapshots.some(item => item.version === currentPlugin && !item.problem) ||
+            snapshots.some(item => item.enabled || item.active)) {
+          throw new Error('升级后旧版记录、新版示例或启用状态异常')
         }
-        report('旧版索引迁移后插件中心可用')
+        report(`索引迁移和本地示例升级通过，保留 ${previousPlugin} 并安装 ${currentPlugin}`)
         await verifyInstalledAutomation(cdp, second.port)
       }
       return { firstStartMs: first.elapsedMs, restartStartMs: second.elapsedMs, rendererFrames: first.rendererFrames }

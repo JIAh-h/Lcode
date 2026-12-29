@@ -187,7 +187,7 @@ describe('创造模式 SDK 2', () => {
     const result = await run()
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, value: { text: expect.stringContaining('GitHub · 本地草稿') },
       meta: { pluginChecks: [{ command: 'node --test', root: cwd, exitCode: 0, report: { empty: false } }],
-        execution: expect.arrayContaining([expect.objectContaining({ name: 'demo.project@1.0.0/check', parentCallId: result.callId + ':3' })]) } })
+        execution: expect.arrayContaining([expect.objectContaining({ name: 'demo.project@' + project.version + '/check', parentCallId: result.callId + ':3' })]) } })
     expect(JSON.stringify(result.value)).toContain('addition.test.cjs')
     expect(JSON.stringify(result.value)).toContain('测试通过')
     expect(JSON.stringify(result.meta)).not.toContain('新功能')
