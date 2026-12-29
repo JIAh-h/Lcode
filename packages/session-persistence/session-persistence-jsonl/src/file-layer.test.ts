@@ -271,6 +271,24 @@ describe('T2.5 分桶与反查', () => {
     expect(listSessionFiles(home).map((x) => x.sessionId)).toEqual(['S1'])
   })
 
+  it('续写前若原文件已改变，拒绝复用旧帧，重新打开仍可读取全部内容', async () => {
+    const store = new JsonlSessionPersistence({ home })
+    const id = 'S1' as never
+    await store.open(id)
+    await store.append(id, [ev('turn/start', 0, { turn: 1 })])
+    await store.flush(id)
+    const file = findSessionFile(home, id)!
+    const source = { file, revision: computeRevision(file).revision, log: loadLog(file) }
+    await store.append(id, [ev('turn/end', 1, { turn: 1, reason: 'completed' })])
+    await store.closeAll()
+    const next = new JsonlSessionPersistence({ home })
+    await expect(next.open(id, { source })).rejects.toMatchObject({ code: 'ES-LOG_MODIFIED_EXTERNALLY' })
+    expect(next.filePathOf(id)).toBeNull()
+    await next.open(id)
+    expect((await next.load(id)).map(e => e.seq)).toEqual([0, 1])
+    await next.closeAll()
+  })
+
   it('续写已有文件：不重复写头部帧，事件接着走', async () => {
     const store = new JsonlSessionPersistence({ home, batchMs: 5 })
     await store.open('S1' as never, { cwd: '/repo/web' })

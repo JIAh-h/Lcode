@@ -13,6 +13,7 @@
     "smoke:automation": "node scripts/smoke-automation.cjs",
     "smoke:ui": "node scripts/smoke-ui.cjs",
     "smoke:ui-preview": "node scripts/smoke-ui-preview.cjs",
+    "smoke:turn-nav": "node scripts/smoke-turn-nav.cjs",
     "smoke:outputs": "node scripts/smoke-outputs.cjs",
     "smoke:ui-win": "node --import tsx scripts/smoke-ui-win.mjs",
     "smoke:updater": "node scripts/smoke-updater.cjs",

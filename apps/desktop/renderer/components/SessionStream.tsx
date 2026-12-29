@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { PointerEvent as ReactPointerEvent } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { deriveResumePoint, deriveVisibleSurfaceItems, resumableEnd, withoutRewoundTurns } from '@lcode/session'
@@ -26,7 +26,7 @@ import { ComposerBar, type Attachment, type ComposerSendInput, type ImageAttachm
  * 那是原型阶段的展示壳。这里换成真实数据：
  *
  * ```
- * sessions.open(sessionId) → 已有历史（derive 消息）
+ * sessions.open(sessionId) → 已有历史（按轮分页的事件）
  * 事件流（IPC 推送）        → 之后发生的一切
  * ```
  *
@@ -46,7 +46,7 @@ interface SessionBridge {
     readonly events: readonly SessionEvent[]
     readonly has_more_events: boolean
   }>
-  open(sessionId: string): Promise<OpenedSession>
+  open(sessionId: string, view?: 'conversation'): Promise<OpenedSession>
   onEvent(handler: (payload: unknown) => void): () => void
   onChunks(handler: (payload: unknown) => void): () => void
   onTurnFailed(handler: (payload: unknown) => void): () => void
@@ -88,7 +88,7 @@ function bridge(): SessionBridge | undefined {
   ).lcode
   if (lcode?.session === undefined || lcode.agent === undefined) return undefined
   return {
-    open: (id) => lcode.session!.open(id),
+    open: (id, view) => lcode.session!.open(id, view),
     pageHistory: (input) => lcode.session!.pageHistory(input),
     onEvent: (h) => lcode.session!.onEvent(h),
     onChunks: (h) => lcode.session!.onChunks(h),
@@ -465,6 +465,7 @@ function blocksToText(content: string | readonly ContentBlock[]): string {
 
 
 export function SessionStream({
+  beforeMessages,
   previews,
   sessionId,
   retrySignal,
@@ -475,6 +476,7 @@ export function SessionStream({
   onJumpChange,
   jumpRef,
 }: {
+  readonly beforeMessages?: ReactNode
   readonly previews?: PreviewDesk | undefined
   readonly sessionId: string
   /** 递增时执行一次“重试最后一轮”（供 /retry 使用） */
@@ -520,7 +522,7 @@ export function SessionStream({
   const [paused, setPaused] = useState(false)
   /** 轮失败推送到达时递增，用来催界面重算（见 `onTurnFailed`） */
   const [failureEpoch, setFailureEpoch] = useState(0)
-  /** `open()` 时主进程告诉我们"日志末尾是一个失败的轮"（历史里没有 turn/end 这种结构事件） */
+  /** 当前窗口没有闭合轮时，从主进程补足末轮状态。 */
   const [historyTurnFailed, setHistoryTurnFailed] = useState(false)
   /**
    * 时间线渲染窗口：只挂载最近 N **轮**（同一轮的执行过程折叠在一起），
@@ -539,6 +541,7 @@ export function SessionStream({
   }>({ attachments: [], images: [], skills: [] })
   const [sendingEdit, setSendingEdit] = useState(false)
   const navigate = useNavigate()
+  const viewportRef = useRef<HTMLDivElement>(null)
   const scrollerRef = useRef<HTMLDivElement>(null)
   /** 视口是否贴底；用户向上翻阅历史时为 false，新事件不再强制滚动 */
   const stickRef = useRef(true)
@@ -552,23 +555,36 @@ export function SessionStream({
    * ① 把已经结束的轮重新标成"正在执行" ② 在最终消息下面再长出一条流式气泡。
    */
   const liveTurnRef = useRef(false)
-  /** 扩容前记录的 scrollHeight；扩容后用它把视口锚在原位置，避免内容从上方插入时跳动 */
-  const anchorRef = useRef<number | null>(null)
+  const anchorRef = useRef<{ node: HTMLElement; top: number } | null>(null)
+  const historyEpoch = useRef(0)
+  const rememberAnchor = useCallback(() => {
+    const node = scrollerRef.current?.querySelector<HTMLElement>('[data-turn-key]')
+    if (!node) return
+    anchorRef.current = { node, top: node.getBoundingClientRect().top }
+    stickRef.current = false
+    autoTargetRef.current = null
+  }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    anchorRef.current = null
+    stickRef.current = true
+    autoTargetRef.current = null
+    setLoadingEarlier(false)
     setVisibleLimit(40)
     setEditingSeq(null)
     setDraft('')
     setEditSeed({ attachments: [], images: [], skills: [] })
+    return () => { historyEpoch.current++ }
   }, [sessionId, reloadEpoch])
 
+  // 按同一条消息的实际位置补偿，兼容浏览器已自动修正滚动位置的情况。
   useLayoutEffect(() => {
     const anchor = anchorRef.current
     anchorRef.current = null
-    const scroller = scrollerRef.current
-    if (anchor === null || scroller === null) return
-    scroller.scrollTop += scroller.scrollHeight - anchor
-  }, [visibleLimit])
+    const viewport = viewportRef.current
+    if (!anchor?.node.isConnected || !viewport) return
+    viewport.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top
+  }, [visibleLimit, events])
 
   useEffect(() => {
     onSendStateChange?.(running)
@@ -746,28 +762,17 @@ export function SessionStream({
     }
   }, [sessionId, reloadEpoch])
 
-  /**
-   * 真正滚动的是外层 `.stream`（它才有固定高度和 overflow）；`.sessionstream`
-   * 随内容长高，自己并不滚动。监听必须挂在真正的滚动容器上，否则“用户是否贴底”
-   * 永远是 true，自动贴底也会因为 scrollIntoView 的祖先判断而不稳定。
-   */
-  function scrollContainer(): HTMLElement | null {
-    const root = scrollerRef.current
-    if (root === null) return null
-    const outer = root.closest('.stream')
-    return outer instanceof HTMLElement ? outer : root
-  }
 
   function scrollToBottomIfFollowing(): void {
     if (!stickRef.current) return
-    const container = scrollContainer()
+    const container = viewportRef.current
     if (container === null) return
     autoTargetRef.current = container.scrollHeight
     container.scrollTop = container.scrollHeight
   }
 
   useEffect(() => {
-    const container = scrollContainer()
+    const container = viewportRef.current
     if (container === null) return
     const setFollowing = (following: boolean): void => {
       stickRef.current = following
@@ -792,18 +797,21 @@ export function SessionStream({
       setFollowing(false)
       autoTargetRef.current = null
     }
+    const resize = new ResizeObserver(scrollToBottomIfFollowing)
+    resize.observe(container)
     container.addEventListener('scroll', onScroll, { passive: true })
     container.addEventListener('wheel', onWheel, { passive: true })
     container.addEventListener('touchmove', onTouchMove, { passive: true })
     return () => {
+      resize.disconnect()
       container.removeEventListener('scroll', onScroll)
       container.removeEventListener('wheel', onWheel)
       container.removeEventListener('touchmove', onTouchMove)
     }
   }, [sessionId])
 
-  // 新内容到达时贴底；用户主动向上翻阅后不打断
-  useEffect(() => {
+  // 在绘制前定位到最新消息，避免长会话先闪现最早一轮。
+  useLayoutEffect(() => {
     scrollToBottomIfFollowing()
   }, [events.length, streamingActive, previews?.inline?.doc?.version, previews?.inline?.userSeq])
 
@@ -816,7 +824,7 @@ export function SessionStream({
     stickRef.current = true
     showJumpRef.current = false
     setShowJump(false)
-    const container = scrollContainer()
+    const container = viewportRef.current
     if (container === null) return
     autoTargetRef.current = container.scrollHeight
     container.scrollTop = container.scrollHeight
@@ -834,9 +842,7 @@ export function SessionStream({
    * 重新打开会话、甚至重启应用之后依然成立。实时推送只负责**催一下重算**，
    * 不承担"唯一的信息来源"这个角色——否则就成了"推送到达时没人在听 = 用户什么都看不到"。
    *
-   * `historyTurnFailed` 那一路是必要的补充：`open()` 回的是**派生好的消息**，
-   * 没有 `turn/end` 这种结构事件，所以"打开时就发现上一轮失败过"只能由主进程直接告诉我们。
-   * 新一轮开跑（`turn/start`）时它自然失效。
+   * 首屏窗口中没有 turn/end 时回退到主进程提供的最后一次结束状态。
    */
   const lastTurnFailed = useMemo(() => {
     void failureEpoch // 依赖：推送到达时重算
@@ -863,11 +869,16 @@ export function SessionStream({
     if (api === undefined || loadingEarlier) return
     const oldest = events[0]?.seq
     if (oldest === undefined) return
+    const epoch = historyEpoch.current
     setLoadingEarlier(true)
     try {
       const page = await api.pageHistory({ session_id: sessionId, before_seq: oldest })
+      if (epoch !== historyEpoch.current) return
       setHasMoreEvents(page.has_more_events)
       if (page.events.length > 0) {
+        rememberAnchor()
+        const added = page.events.filter((event) => event.type === 'user/message').length
+        setVisibleLimit((n) => n + added)
         setEvents((prev) => {
           const seen = new Set(prev.map((event) => event.seq))
           const merged = [...page.events.filter((item: SessionEvent) => !seen.has(item.seq)), ...prev]
@@ -877,9 +888,9 @@ export function SessionStream({
     } catch {
       // 取失败就保持原样：用户可以再点一次
     } finally {
-      setLoadingEarlier(false)
+      if (epoch === historyEpoch.current) setLoadingEarlier(false)
     }
-  }, [events, loadingEarlier, sessionId])
+  }, [events, loadingEarlier, sessionId, rememberAnchor])
 
   const markers = useMemo(() => {
     const map = new Map<number, { muted: boolean; pinned: boolean }>()
@@ -908,11 +919,12 @@ export function SessionStream({
       return null
     }
   }, [events])
+  const visibleEvents = useMemo(() => withoutRewoundTurns(events), [events])
   const timeline = useMemo(
-    () => withoutRewoundTurns(events).filter((event) =>
+    () => visibleEvents.filter((event) =>
       (event.type === 'user/message' && !isSummaryText(blocksToText(event.data.content))) ||
-      event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'approval/asked'),
-    [events],
+      event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'approval/asked' || event.type === 'turn/end'),
+    [visibleEvents],
   )
   /** 按用户消息切轮，公开说明和操作保留各自在日志中的位置。 */
   const blocks = useMemo(() => {
@@ -924,6 +936,11 @@ export function SessionStream({
         out.push(current)
         continue
       }
+      if (event.type === 'turn/end') {
+        current?.events.push(event)
+        current = null
+        continue
+      }
       if (current === null) {
         current = { key: `turn-${event.seq}`, user: null, events: [] }
         out.push(current)
@@ -932,131 +949,30 @@ export function SessionStream({
     }
     return out
   }, [timeline])
-  const outputs = useMemo(() => outputsByMessage(withoutRewoundTurns(events), sessionId,
-    new Set(blocks.map(b => b.user?.seq ?? 0))), [events, blocks, sessionId])
+  const outputs = useMemo(() => outputsByMessage(visibleEvents, sessionId,
+    new Set(blocks.map(b => b.user?.seq ?? 0))), [visibleEvents, blocks, sessionId])
   const hiddenCount = Math.max(0, blocks.length - visibleLimit)
-  const visibleBlocks = hiddenCount === 0 ? blocks : blocks.slice(hiddenCount)
+  const visibleBlocks = useMemo(() => blocks.slice(hiddenCount), [blocks, hiddenCount])
 
-  /*
-   * 轮次定位条的数据源：每一轮的**用户提问**压成一个刻度。
-   *
-   * 只取用户提问而不是整轮内容：定位条回答的是"我想回到哪句话"，用提问原文
-   * 做预览最直观（模型的回答往往很长，取前 160 字反而看不出是哪一轮）。
-   */
-  const turnAnchors: TurnAnchor[] = useMemo(
-    () => visibleBlocks
-      .filter((block) => block.user !== null)
-      .map((block) => ({
-        key: block.user!.seq,
-        // block.user 的类型是事件并集；能进 blocks 的 user 一定是 'user/message'
-        text: blocksToText((block.user!.data as { readonly content: readonly ContentBlock[] }).content) || t('（空提问）'),
-      })),
-    [visibleBlocks],
-  )
-
-  /*
-   * 当前可见轮：取**最靠上的可见轮**。
-   *
-   * 用 IntersectionObserver 而不是监听 scroll + 读 offsetTop：后者每次滚动都要做
-   * 一次布局读取，长会话下会掉帧。观察器只在轮次进出视口时回调。
-   */
-  const [activeTurnKey, setActiveTurnKey] = useState<number | null>(null)
-  useEffect(() => {
-    const host = scrollerRef.current
-    if (host === null) return
-
-    /*
-     * **动态找真正在滚动的那个祖先元素，别猜。**
-     *
-     * DOM 是 `.mid` > `.stream`(overflow:auto) > `.col` > `.sessionstream`
-     * (flex:1, overflow-y:auto)。两层都写了 overflow，实际哪一层产生滚动取决于
-     * 父级有没有高度约束——写死任何一层都可能选错。
-     *
-     * 踩过的坑：一度拿 `.sessionstream` 当参照系，但它的高度被内容撑开，
-     * `clientHeight` 等于**整段会话高度**而不是视口高度 → `top + clientHeight/3`
-     * 算到屏幕外 → 没有节点越过阈值 → 永远回落到第一条高亮（正是看到的现象）。
-     *
-     * 判据：`scrollHeight > clientHeight` 且 `overflow-y` 为 auto/scroll。
-     */
-    const scrollingAncestor = (): HTMLElement | null => {
-      let node: HTMLElement | null = host
-      while (node !== null) {
-        const overflowY = getComputedStyle(node).overflowY
-        const scrollable = overflowY === 'auto' || overflowY === 'scroll'
-        if (scrollable && node.scrollHeight > node.clientHeight + 1) return node
-        node = node.parentElement
-      }
-      return null
+  // 分页前后的轮号来自日志，加载更早的内容不会把原有刻度重新编号。
+  const turnAnchors = useMemo(() => {
+    const bySeq = new Map<number, number>()
+    let turn: number | undefined
+    for (const event of visibleEvents) {
+      if (event.type === 'turn/start') turn = event.data.turn
+      if (event.type === 'user/message' && turn !== undefined) bySeq.set(event.seq, turn)
     }
-
-    let frame = 0
-    const compute = (): void => {
-      frame = 0
-      const nodes = Array.from(host.querySelectorAll<HTMLElement>('[data-turn-key]'))
-      if (nodes.length === 0) return
-      /*
-       * 参照系 = 真正的滚动视口。拿不到时退回 host（至少在内容比视口短时是对的）。
-       */
-      /*
-       * 三级兜底：真正滚动的祖先 → 自身 → 窗口视口。
-       *
-       * 前两者在"内容还没长到超出视口"时都可能 miss（那时确实不需要高亮移动，
-       * 回落到第一条是合理的）；但会话很长时必须有确定的参照系，否则阈值会算到
-       * 屏幕外、高亮卡死。窗口视口作为最终兜底永远可用。
-       */
-      const found = scrollingAncestor()
-      const viewportTop = found !== null
-        ? found.getBoundingClientRect().top
-        : 0
-      const viewportHeight = found !== null ? found.clientHeight : window.innerHeight
-      /*
-       * 阈值取视口高度的 1/3：提问越过上沿 1/3 处才算"进入这一轮"，
-       * 避免刚露出标题就切换、导致高亮来回跳。
-       */
-      const threshold = viewportTop + viewportHeight / 3
-      let current: number | null = null
-      for (const node of nodes) {
-        const key = Number(node.dataset['turnKey'])
-        if (!Number.isFinite(key)) continue
-        if (node.getBoundingClientRect().top <= threshold) current = key
-      }
-      const fallback = Number(nodes[0]?.dataset['turnKey'] ?? Number.NaN)
-      setActiveTurnKey(current ?? (Number.isFinite(fallback) ? fallback : null))
-      if ((globalThis as { __turnNavDebug?: boolean }).__turnNavDebug === true) {
-        console.debug('[turnnav]', {
-          viewport: found?.className ?? '(window)',
-          viewportTop,
-          viewportH: viewportHeight,
-          threshold,
-          current,
-          turnCount: nodes.length,
-          firstNodeTop: nodes[0]?.getBoundingClientRect().top,
-          lastNodeTop: nodes[nodes.length - 1]?.getBoundingClientRect().top,
-        })
-      }
+    const anchors: TurnAnchor[] = []
+    for (const { user } of visibleBlocks) {
+      if (user?.type !== 'user/message') continue
+      anchors.push({
+        key: user.seq,
+        turn: bySeq.get(user.seq) ?? hiddenCount + anchors.length + 1,
+        text: blocksToText(user.data.content) || t('（空提问）'),
+      })
     }
-    const schedule = (): void => {
-      if (frame !== 0) return
-      frame = requestAnimationFrame(compute)
-    }
-
-    compute()
-    /*
-     * 监听挂在真正的滚动元素上；同时保留 host 与 window 的兜底——
-     * 布局变化（换会话、加载更早）后滚动元素可能变化，下一次 compute 会重新解析。
-     */
-    const inner = host
-    const outer = scrollingAncestor()
-    inner.addEventListener('scroll', schedule, { passive: true })
-    if (outer !== null && outer !== inner) outer.addEventListener('scroll', schedule, { passive: true })
-    window.addEventListener('resize', schedule)
-    return () => {
-      if (frame !== 0) cancelAnimationFrame(frame)
-      inner.removeEventListener('scroll', schedule)
-      if (outer !== null && outer !== inner) outer.removeEventListener('scroll', schedule)
-      window.removeEventListener('resize', schedule)
-    }
-  }, [visibleBlocks])
+    return anchors
+  }, [visibleBlocks, visibleEvents, hiddenCount])
 
   /** 跳到某一轮：滚到那条消息，用 'start' 对齐让提问落在视口上沿 */
   const jumpToTurn = useCallback((key: number) => {
@@ -1068,7 +984,8 @@ export function SessionStream({
     stickRef.current = false
     showJumpRef.current = true
     setShowJump(true)
-    target.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    autoTargetRef.current = null
+    target.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   }, [])
   const lastUserSeq = useMemo(() => {
     for (let index = blocks.length - 1; index >= 0; index -= 1) {
@@ -1427,34 +1344,22 @@ export function SessionStream({
     return renderMessage(event)
   }
 
-  return (
-    <div
-      className="sessionstream"
-      ref={scrollerRef}
-    >
-      {/*
-        * 轮次定位条：贴在滚动容器右侧。
-        *
-        * 放在 scroller **内部**而不是外面，才能用 position: sticky 跟随滚动；
-        * 放到外面就要自己算滚动偏移，长会话下容易与真实滚动位置脱节。
-        */}
-      <TurnNavigator anchors={turnAnchors} activeKey={activeTurnKey} onJump={jumpToTurn} />
-      {hiddenCount > 0 && (
+  const messages = (
+    <div className="sessionstream" ref={scrollerRef}>
+      {(hiddenCount > 0 || hasMoreEvents) && (
         <button
           type="button"
           className="ssmore"
+          disabled={loadingEarlier}
           onClick={() => {
-            anchorRef.current = scrollerRef.current?.scrollHeight ?? null
-            /*
-             * 先扩渲染窗口；如果已经渲染完了本地所有轮、而主进程说更早还有，
-             * 再向主进程要一页（按轮边界切，见 session.history）。
-             */
-            const next = visibleLimit * 2
-            setVisibleLimit(next)
-            if (next >= blocks.length && hasMoreEvents) void loadEarlier()
+            if (hiddenCount === 0) return void loadEarlier()
+            rememberAnchor()
+            setVisibleLimit((n) => n * 2)
           }}
         >
-          {t('加载更早的 {n} 轮', { n: Math.min(hiddenCount, visibleLimit) })}
+          {loadingEarlier ? t('加载中…') : hiddenCount > 0
+            ? t('加载更早的 {n} 轮', { n: Math.min(hiddenCount, visibleLimit) })
+            : t('加载更早的轮次')}
         </button>
       )}
       {visibleSummary !== null ? (
@@ -1523,6 +1428,14 @@ export function SessionStream({
           <div className="ssbody">{shownError}</div>
         </div>
       )}
+    </div>
+  )
+  return (
+    <div className="stream-viewport">
+      <div className="stream" ref={viewportRef}>
+        <div className="col">{beforeMessages}{messages}</div>
+      </div>
+      <TurnNavigator key={sessionId} anchors={turnAnchors} viewportRef={viewportRef} onJump={jumpToTurn} />
     </div>
   )
 }

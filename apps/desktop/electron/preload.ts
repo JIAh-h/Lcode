@@ -117,7 +117,7 @@ const api = {
     list: (input?: unknown): Promise<unknown> => ipcRenderer.invoke('lcode:session.list', input),
     create: (input: unknown): Promise<unknown> => ipcRenderer.invoke('lcode:session.create', input),
     /** 打开会话：返回 meta + 已有历史，并开始推送它之后的事件 */
-    open: (sessionId: string): Promise<unknown> => ipcRenderer.invoke('lcode:session.open', sessionId),
+    open: (sessionId: string, view?: 'conversation'): Promise<unknown> => ipcRenderer.invoke('lcode:session.open', sessionId, view),
     /** 取更早的历史（按轮边界切），用于"加载更早"。与回放用的 history 无关。 */
     pageHistory: (input: unknown): Promise<unknown> => ipcRenderer.invoke('lcode:session.pageHistory', input),
     /** 产物卡片的逐行 diff：悬停某个文件时才取（首屏不下发，省 85% 体积） */

@@ -915,20 +915,16 @@ export function WorkspacePage() {
           <BrowserPreview key={sessionId} sessionId={sessionId} stop={() => {
             void agentBridge()?.cancel(sessionId).catch(() => toast(t('暂停失败')))
           }}/>
-          <div className="stream">
-            <div className="col">
-              <StudioSlotView slot="conversation.top" />
-              <SessionStream
-                previews={showingFile || previewMode() !== previewModes[0] ? undefined : desk}
-                sessionId={sessionId}
-                reloadEpoch={reloadEpoch}
-                onReload={() => setReloadEpoch((n) => n + 1)}
-                retrySignal={retrySignal}
-                onJumpChange={setJumpVisible}
-                jumpRef={jumpRef}
-              />
-            </div>
-          </div>
+          <SessionStream
+            beforeMessages={<StudioSlotView slot="conversation.top" />}
+            previews={showingFile || previewMode() !== previewModes[0] ? undefined : desk}
+            sessionId={sessionId}
+            reloadEpoch={reloadEpoch}
+            onReload={() => setReloadEpoch((n) => n + 1)}
+            retrySignal={retrySignal}
+            onJumpChange={setJumpVisible}
+            jumpRef={jumpRef}
+          />
           {/* 会话区与输入框之间的常驻状态条：编排在途 + 本轮芯片 + 回到底部 */}
           <div className="turnstrip">
             <OrchestrationBar sessionId={sessionId} />

@@ -1086,37 +1086,27 @@ body.noside .side { display: none; }
 /* ── 真实会话流（components/SessionStream.tsx，T5.4） ──
    取代了此前那张写死的"最终总结卡"。刻意做得朴素：它现在显示的是**真实消息**，
    而消息的富渲染（工具卡片 / 过程流折叠）属于批次⑤ 接入工具之后的事。 */
-/*
- * 轮次定位条（对齐 DSH 的 TurnNavigator）。
- *
- * 竖排在滚动容器右侧，每轮一个刻度。点击跳到该轮提问。
- *
- * 几个刻意的选择：
- * - **固定 10px 间距**：刻度表示"有多少轮"，不该随内容长短变形；
- * - **sticky 贴右侧**：挂在滚动容器内，随内容区滚动而不是随整窗；
- * - **半透明底 + backdrop-filter**：压在壁纸上仍可读，且不遮住正文；
- * - 轮次少于 2 时组件不渲染（单轮会话不需要定位条）。
- */
-/*
- * 用绝对定位而不是 sticky + 负 margin：`.sessionstream` 是 flex 容器，
- * 定位条作为 flex 子项会占一行、把正文推歪。绝对定位让它完全脱离文档流，
- * 贴着右侧悬浮；父容器已有 position: relative（见下条规则）。
- */
+/* 轮次条与滚动视口并列，右侧分栏、浏览器预览和输入框都不占用它的定位区域。 */
+.stream-viewport {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  container: conversation / inline-size;
+}
+.stream-viewport > .stream { min-width: 0; }
+@container conversation (max-width: 865px) {
+  .stream-viewport:has(.turnnav) > .stream { padding-right: 40px; }
+}
 .turnnav {
-  /*
-   * `fixed` 而不是 `absolute` 或 `sticky`。
-   *
-   * 定位条渲染在滚动容器**内部**（这样它能读到轮次 DOM），但用 absolute 会跟着
-   * 内容一起滚走、用 sticky 会作为 flex 子项占一行把正文推歪。fixed 相对视口
-   * 定位，完全脱离文档流——代价是要自己避开底部输入区，所以 `top` 用
-   * `calc(50% - 40px)` 微微上移，落在内容垂直中线的偏上位置。
-   */
-  position: fixed;
-  right: 18px;
-  top: calc(50% - 40px);
+  position: absolute;
+  right: 10px;
+  top: 50%;
   transform: translateY(-50%);
-  width: 28px;
-  z-index: 20;
+  width: 22px;
+  max-height: calc(100% - 24px);
+  z-index: 3;
 }
 .turnnav-scroller {
   position: relative;
@@ -1163,7 +1153,7 @@ body.noside .side { display: none; }
 .turnnav-mark:focus-visible::after {
   content: '';
   position: absolute;
-  inset: 0 -2px;
+  inset: 0;
   border-radius: 4px;
   outline: 1px solid var(--accent);
   outline-offset: -1px;
@@ -1172,7 +1162,8 @@ body.noside .side { display: none; }
 .turnnav-preview {
   position: absolute;
   right: calc(100% + 8px);
-  width: 280px;
+  width: min(280px, calc(100cqw - 52px));
+  overflow-wrap: anywhere;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;

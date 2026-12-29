@@ -68,7 +68,8 @@ export interface OpenedSession {
   readonly events: readonly SessionEvent[]
   /** 更早还有内容：决定是否显示"加载更早" */
   readonly has_more_events?: boolean
-  readonly history: { readonly messages: readonly ModelMessage[] }
+  /** 会话正文只读取 events，直接调用 open 时仍返回完整派生历史。 */
+  readonly history?: { readonly messages: readonly ModelMessage[] }
   readonly repaired: boolean
   readonly closers: readonly SessionEvent[]
   readonly last_turn_errored?: boolean
@@ -112,7 +113,7 @@ export interface SessionBridge {
   /** 各目录真实占用（设置页「记忆」分区）；主进程尚未就绪时可能缺省 */
   storageUsage?(): Promise<StorageUsage>
   create(input: unknown): Promise<{ readonly session_id: string; readonly last_seq: number }>
-  open(sessionId: string): Promise<OpenedSession>
+  open(sessionId: string, view?: 'conversation'): Promise<OpenedSession>
   /**
    * 取一段更早的历史（"加载更早"）。
    *
@@ -414,7 +415,7 @@ const pendingOpens = new Map<string, Promise<OpenedSession>>()
 export function openSessionSnapshot(api: Pick<SessionBridge, 'open'>, sessionId: string): Promise<OpenedSession> {
   const pending = pendingOpens.get(sessionId)
   if (pending !== undefined) return pending
-  const opening = api.open(sessionId).finally(() => pendingOpens.delete(sessionId))
+  const opening = api.open(sessionId, 'conversation').finally(() => pendingOpens.delete(sessionId))
   pendingOpens.set(sessionId, opening)
   return opening
 }

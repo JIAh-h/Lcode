@@ -15,7 +15,7 @@ export type MdBlock =
   | { kind: 'code'; lang: string; text: string }
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'paragraph'; text: string }
-  | { kind: 'list'; ordered: boolean; items: string[] }
+  | { kind: 'list'; ordered: boolean; start?: number; items: string[] }
   | { kind: 'quote'; text: string }
   | { kind: 'table'; header: string[]; rows: string[][]; align: ('left' | 'center' | 'right' | null)[] }
   | { kind: 'hr' }
@@ -68,14 +68,20 @@ export function parseMarkdown(source: string): MdBlock[] {
       continue
     }
 
-    const fence = /^```([\w#+.-]*)\s*$/.exec(line)
+    // 列表内的围栏常带缩进。只移除围栏本身的缩进，保留代码内部的层级。
+    const fence = /^([ \t]*)(\x60{3,}|~{3,})[ \t]*([\w#+.-]*)(?:[ \t]+[^\x60]*)?$/.exec(line)
     if (fence !== null) {
       flushParagraph()
-      const lang = fence[1] ?? ''
+      const indent = fence[1]!.length
+      const marker = fence[2]!
+      const lang = fence[3] ?? ''
       const code: string[] = []
       i += 1
-      while (i < lines.length && !/^```\s*$/.test(lines[i] ?? '')) {
-        code.push(lines[i] ?? '')
+      while (i < lines.length) {
+        const row = lines[i]!
+        const end = row.trim()
+        if (end.startsWith(marker) && /^(\x60+|~+)$/.test(end)) break
+        code.push(row.slice(Math.min(indent, row.length - row.trimStart().length)))
         i += 1
       }
       if (i < lines.length) i += 1
@@ -122,7 +128,8 @@ export function parseMarkdown(source: string): MdBlock[] {
         items.push(match[1] ?? '')
         i += 1
       }
-      blocks.push({ kind: 'list', ordered: isOrdered, items })
+      const start = isOrdered ? Number.parseInt(line, 10) : 1
+      blocks.push({ kind: 'list', ordered: isOrdered, items, ...(start === 1 ? {} : { start }) })
       continue
     }
 
@@ -139,7 +146,7 @@ export function parseMarkdown(source: string): MdBlock[] {
         const trimmed = row.trim()
         if (trimmed === '' || !row.includes('|')) break
         // 围栏/标题/引用明显不是表格行，停掉避免把后续内容吞进表格
-        if (/^```/.test(trimmed) || /^#{1,6}\s/.test(trimmed) || /^\s*>/.test(row)) break
+        if (/^(?:\x60{3,}|~{3,})/.test(trimmed) || /^#{1,6}\s/.test(trimmed) || /^\s*>/.test(row)) break
         const cells = splitRow(row)
         // 单元格里有未转义的 | 会多出列：并回最后一列，不丢内容
         if (header.length > 0 && cells.length > header.length) {
@@ -272,7 +279,7 @@ export function Markdown({ text }: { text: string }) {
         }
         if (block.kind === 'list') {
           const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item, open)}</li>)
-          return block.ordered ? <ol key={index}>{items}</ol> : <ul key={index}>{items}</ul>
+          return block.ordered ? <ol key={index} start={block.start}>{items}</ol> : <ul key={index}>{items}</ul>
         }
         if (block.kind === 'table') {
           const alignStyle = (cellIndex: number): CSSProperties | undefined => {

@@ -15,6 +15,21 @@ describe('Markdown', () => {
     expect(html).not.toMatch(/href="(?:file|javascript):/)
   })
 
+  it('识别有缩进的列表内代码，复制保留块内缩进，后续步骤沿用原编号', () => {
+    const fence = '\x60'.repeat(3)
+    const text = ['1. 运行', '   ' + fence + 'json', '   {', '     "ok": true', '   }', '   ' + fence, '2. 检查'].join('\n')
+    expect(parseMarkdown(text)[1]).toEqual({ kind: 'code', lang: 'json', text: '{\n  "ok": true\n}' })
+    const html = renderToStaticMarkup(<Markdown text={text} />)
+    expect(html).toContain('<ol start="2">')
+    expect(html).not.toContain(fence)
+  })
+
+  it('短围栏不能提前闭合长代码块，流式未闭合时保留已有内容', () => {
+    expect(parseMarkdown('  ~~~~sh\n  ~~~\n  echo ok\n  ~~~~\n正文')[0])
+      .toEqual({ kind: 'code', lang: 'sh', text: '~~~\necho ok' })
+    expect(parseMarkdown('   ~~~sh\n   echo ok')[0]).toEqual({ kind: 'code', lang: 'sh', text: 'echo ok' })
+  })
+
   it('解析标题、列表与围栏代码块', () => {
     const blocks = parseMarkdown('# 标题\n\n- 一\n- 二\n\n```ts\nconst a = 1\n```')
     expect(blocks.map((block) => block.kind)).toEqual(['heading', 'list', 'code'])

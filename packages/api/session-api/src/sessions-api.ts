@@ -643,6 +643,7 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
     const file = findSessionFile(this.home, sessionId)
     if (file === null) throw notFound(sessionId)
 
+    const revision = computeRevision(file).revision
     const loaded = loadLog(file)
 
     // 走到这里说明会话**不在内存里**（新进程，或崩溃前那一次 run 已经没了），
@@ -657,7 +658,8 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
 
     // 只有恢复重写过日志时才需要重新读取，长会话避免多解析一次全量事件。
     const repaired = loaded.tornTailDiscarded || recovery.appended.length > 0
-    const session = await this.ensureOpen(sessionId, repaired ? undefined : loaded)
+    // 恢复重写会改变文件内容；只有未发生重写时才复用刚刚校验过的帧。
+    const session = await this.ensureOpen(sessionId, repaired ? undefined : { file, revision, log: loaded })
 
     if (input.seed !== undefined && input.seed.length > 0) {
       const appended = session.store.appendMany(input.seed.map((event) => this.eventToInput(event)))
@@ -1571,19 +1573,25 @@ export class LocalSessionsApi implements RuntimeSessionsService, HistoryApi {
     return { appended }
   }
 
-  private async ensureOpen(sessionId: string, loaded?: LoadedLog): Promise<OpenSession> {
+  private async ensureOpen(
+    sessionId: string,
+    source?: { file: string; revision: string; log: LoadedLog },
+  ): Promise<OpenSession> {
     const existing = this.sessions.get(sessionId)
     if (existing !== undefined) return existing
     const pending = this.opening.get(sessionId)
     if (pending !== undefined) return pending
-    if (loaded === undefined) {
+    if (source === undefined) {
       const file = findSessionFile(this.home, sessionId)
       if (file === null) throw notFound(sessionId)
-      loaded = loadLog(file)
+      source = { file, revision: computeRevision(file).revision, log: loadLog(file) }
     }
-    const session = this.snapshot(sessionId, loaded)
+    const session = this.snapshot(sessionId, source.log)
     // 工作台和消息流可能同时打开同一会话。共享一次打开，成功后才允许 flush / 续写。
-    const opening = this.persistence.open(asSessionId(sessionId), session.cwd === null ? {} : { cwd: session.cwd })
+    const opening = this.persistence.open(asSessionId(sessionId), {
+      ...(session.cwd === null ? {} : { cwd: session.cwd }),
+      source,
+    })
       .then(() => {
         this.sessions.set(sessionId, session)
         return session

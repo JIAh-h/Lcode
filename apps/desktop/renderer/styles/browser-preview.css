@@ -11,7 +11,7 @@
   position: static; width: auto; flex: none; align-self: flex-end; margin: 10px 16px 0; box-shadow: var(--sh-1);
 }
 @container chat-preview (min-width: 820px) {
-  .browser-peek[data-folded=false] + .stream { padding-right: calc(min(43%, 462px) + 36px); }
+  .browser-peek[data-folded=false] + .stream-viewport { margin-right: calc(min(43%, 462px) + 20px); }
 }
 @container chat-preview (max-width: 819.98px) {
   .browser-peek[data-folded=false] {

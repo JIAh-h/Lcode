@@ -18,7 +18,7 @@ import {
 import { fileBytes, computeRevision } from './revision.ts'
 import type { EventFrame, FileHeaderFrame } from './jsonl.ts'
 import { packFrames } from './jsonl.ts'
-import { loadLog, SUPPORTED_FORMAT_VERSION } from './loader.ts'
+import { loadLog, SUPPORTED_FORMAT_VERSION, type LoadedLog } from './loader.ts'
 import { restoreLogFile } from './archive.ts'
 import type { SessionIndexSink, SessionLogSnapshot } from './sink.ts'
 import { scanSpans } from './spans.ts'
@@ -188,7 +188,13 @@ export class JsonlSessionPersistence implements SessionPersistenceService {
 
   async open(
     sessionId: SessionId,
-    opts?: { readonly cwd?: string; readonly parentSession?: string; readonly seedLength?: number },
+    opts?: {
+      readonly cwd?: string
+      readonly parentSession?: string
+      readonly seedLength?: number
+      /** 本次 resume 同步解析的日志。文件变更或还原归档后不能沿用旧帧。 */
+      readonly source?: { readonly file: string; readonly revision: string; readonly log: LoadedLog }
+    },
   ): Promise<void> {
     if (this.sessions.has(sessionId)) return
     const relPath = sessionLogRelPath(opts?.cwd ?? null, sessionId)
@@ -204,15 +210,25 @@ export class JsonlSessionPersistence implements SessionPersistenceService {
     // 走 `findSessionFile`（它会两种扩展名都找）才不会"压缩过的会话打不开"，那等于
     // 归档把会话变成了不可访问，比不压缩严重得多。
     const located = findSessionFile(this.home, sessionId)
+    const source = opts?.source
+    if (source && (source.file !== located || source.revision !== computeRevision(source.file).revision)) {
+      throw new LcodeErrorImpl({
+        code: ERROR_CODES.ES_LOG_MODIFIED_EXTERNALLY,
+        message: '打开期间会话日志已变更',
+        userMessage: '会话记录刚刚发生变化，请重新加载。',
+        retryable: true,
+      })
+    }
     if (located !== null) {
       // 归档件先还原成 `.jsonl` 再续写（22 §9.2：resume 时先解压回来）。
       // 必须在 `open` 里做而不是在 `load` 里：write-behind 要按**真实文件**追加，
       // 若让归档件保持原样，后续 append 会往一个 zstd 帧后面写明文，把文件写坏。
       file = restoreIfArchived(located)
-      const loaded = loadLog(file)
+      const loaded = source && source.file === file && source.log.header.sessionId === sessionId
+        ? source.log : loadLog(file)
       header = loaded.header
       // 长会话的流式分片可达数十万条，展开成函数参数会超过 V8 调用栈上限。
-      events = loaded.events
+      events = source ? loaded.events.slice() : loaded.events
       existing = { spans: scanSpans(loaded.lines, loaded.frames, this.now()), bytes: fileBytes(file) ?? 0 }
     } else {
       header = {

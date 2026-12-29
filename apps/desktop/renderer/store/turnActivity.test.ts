@@ -40,6 +40,38 @@ describe('对话过程', () => {
     expect(pairCalls(events).approvals.get(2)).toBe(allow)
   })
 
+  it('已完成且后续查到相关文件时，缺失路径的搜索只在展开过程后显示', () => {
+    const probe = call(1, 'grep', { path: '.git/packed-refs', pattern: 'v0' })
+    const miss = event(2, 'tool/result', {
+      turn: 1, step: 1, message: { toolCallId: 'id', isError: true },
+      error: { code: 'ET-INVALID_ARGS' }, meta: { diagnostic: '搜索路径不存在：D:/repo/.git/packed-refs' },
+    })
+    const read = call(3, 'read', { path: '.git/refs/heads/master' })
+    const ok = result(4, { path: 'D:/repo/.git/refs/heads/master' })
+    const reply = message(5, '版本说明')
+    const done = event(6, 'turn/end', { turn: 1, reason: 'completed' })
+    const log = [start, probe, miss, read, ok, reply, done]
+    const grouped = entries(log)
+    expect(grouped).toHaveLength(2)
+    expect(grouped[0]).toMatchObject({ kind: 'explore', searches: 1, calls: [probe, read] })
+    expect(pairCalls(log).results.get(1)).toBe(miss)
+    expect(entries([start, probe, miss, call(3, 'grep', { pattern: 'v0' }), result(4, { total: 1 }), reply, done])[0])
+      .toMatchObject({ kind: 'explore', searches: 2 })
+    for (const rest of [
+      [read, ok, reply], [read, ok, done], [reply, done],
+      [read, result(4, { path: 'D:/other/config' }), reply, done],
+      [read, result(4, { path: 'D:/repo/.git/config' }), reply, done],
+      [read, ok, reply, event(6, 'turn/end', { turn: 1, reason: 'error' })],
+      [read, ok, reply, event(6, 'turn/end', { turn: 2, reason: 'completed' })],
+      [call(3, 'grep', { pattern: 'v0' }), result(4, { total: 0 }), reply, done],
+    ]) {
+      expect(entries([start, probe, miss, ...rest])[0]).toEqual({ kind: 'item', event: probe })
+    }
+    for (const name of ['write', 'edit', 'shell', 'read']) {
+      expect(entries([start, call(1, name), miss, read, ok, reply, done])[0]?.kind).toBe('item')
+    }
+  })
+
   it('结果与相同步骤中的最近调用配对，不跨步或跨轮', () => {
     const events = [start, call(1, 'read'), result(2, {}, false, 2), call(3, 'glob', {}, 2), result(4, {}, false, 2),
       call(5, 'grep'), event(6, 'turn/start'), result(7)]

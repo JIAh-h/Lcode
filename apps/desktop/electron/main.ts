@@ -48,6 +48,7 @@ import {
 import type { ApprovalChannel, ApprovalRequest } from "@lcode/approval";
 import type { ApprovalResult, ContentBlock } from "@lcode/session";
 import { activeStream, publicDelta } from "./public-stream.ts";
+import { sliceEventsByTurns } from "./session-window.ts";
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL ?? "http://localhost:5173";
 
@@ -1640,27 +1641,7 @@ interface PluginRef {
   readonly version: string;
 }
 
-/**
- * 按**轮次边界**切一段事件窗口（会话切换/加载更早的分页单位）。
- *
- * ## 为什么必须按 turn 切、而不能按事件条数切
- *
- * 一轮的开始与结束由 `turn/start` / `turn/end` 标记，渲染层据此判断
- * "这一轮是否还在跑"、哪里是执行过程的边界。按条数硬切会把某一轮切成两半，
- * 结果是：`turn/start` 在前一页、`turn/end` 在后一页，于是界面显示
- * "正在执行"却永远等不到结束——比不加分页更糟。
- *
- * 所以这里先按 `turn/start` 找出所有轮次的起点，再以轮为单位取最后 N 轮。
- * 末尾若还有没结束的轮，它自然也在窗口内（我们从"最后一轮"往回数）。
- */
-/**
- * 首屏事件的轮数窗口。
- *
- * 对齐 DSH 的量级（它默认 50 条消息 ≈ 十几轮，长会话首屏能到 2MB）。
- * 但**光有轮数窗口不够**：实测那个 21MB 的会话只有 12 轮，却装了 8.4 万条事件，
- * 其中 8.2 万条是 `assistant/chunk`（流式增量，占 69% 体积）。按轮切对它几乎无效——
- * 12 轮全在窗口内。真正的体积来源必须单独处理（见 HISTORY_CHUNK_STRIPPED）。
- */
+/** 执行轨迹和直接打开接口使用的窗口。会话正文按本页事件密度单独收紧。 */
 const INITIAL_TURN_WINDOW = 40
 /**
  * 分页取历史时**剔除流式增量**（`assistant/chunk`）。
@@ -1703,37 +1684,6 @@ function stripStreamChunks<T extends { readonly type: string }>(events: readonly
  */
 const HISTORY_TURN_PAGE = 20
 
-function sliceEventsByTurns(
-  events: readonly { readonly type: string; readonly seq: number }[],
-  opts: { readonly turnLimit: number; readonly beforeSeq?: number },
-): { readonly events: readonly { readonly type: string; readonly seq: number }[]; readonly hasMore: boolean } {
-  /* 每一轮的起始 seq（`turn/start` 的 seq） */
-  const turnStarts: number[] = [];
-  for (const event of events) {
-    if (event.type === 'turn/start') turnStarts.push(event.seq);
-  }
-  /*
-   * 用户消息可能早于第一个 turn/start（例如导入的旧日志），
-   * 这种情况把日志开头也当成一个边界，避免最前面那一段永远取不到。
-   */
-  const first = events[0];
-  if (first !== undefined && (turnStarts.length === 0 || turnStarts[0] !== first.seq)) {
-    turnStarts.unshift(first.seq);
-  }
-  /*
-   * 游标：`beforeSeq` 表示"只要这个 seq 之前的内容"（加载更早时用）。
-   * 用它裁掉已经显示过的那部分轮次。
-   */
-  const visibleStarts = opts.beforeSeq === undefined
-    ? turnStarts
-    : turnStarts.filter((seq) => seq < opts.beforeSeq!);
-  if (visibleStarts.length === 0) return { events: [], hasMore: false };
-  const fromIndex = Math.max(0, visibleStarts.length - opts.turnLimit);
-  const fromSeq = visibleStarts[fromIndex]!;
-  const toSeq = opts.beforeSeq;
-  const sliced = events.filter((event) => event.seq >= fromSeq && (toSeq === undefined || event.seq < toSeq));
-  return { events: sliced, hasMore: fromIndex > 0 };
-}
 
 function pluginRef(input: unknown): PluginRef {
   if (typeof input !== 'object' || input === null) throw new Error('插件参数必须是对象');
@@ -2414,7 +2364,7 @@ ipcMain.handle("lcode:workspace-trust.set", async (_e: IpcMainInvokeEvent, input
 /** 打开既有会话、开始推它的事件，并把**已有历史**一并给渲染层（事件流只管"之后"） */
 ipcMain.handle(
   "lcode:session.open",
-  async (_e: IpcMainInvokeEvent, sessionId: unknown) => {
+  async (_e: IpcMainInvokeEvent, sessionId: unknown, view?: unknown) => {
     if (typeof sessionId !== "string" || sessionId === "")
       throw new Error("session_id 必填");
     const rt = await agentRuntime();
@@ -2422,7 +2372,9 @@ ipcMain.handle(
     await ensureSessionWatch(sessionId);
     watchTurnFailure(sessionId);
     const meta = await rt.sessions.meta({ session_id: sessionId });
-    const history = await rt.sessions.derive({ session_id: sessionId });
+    // 工作台只消费事件；完整模型输入只为仍需使用它的接口派生和传输。
+    const conversation = view === "conversation";
+    const history = conversation ? undefined : await rt.sessions.derive({ session_id: sessionId });
     /*
      * **末尾是不是一个失败的轮**。
      *
@@ -2434,9 +2386,8 @@ ipcMain.handle(
      * 所以失败状态必须能从**日志**里读出来（那个 turn/end 一直在），这样无论是
      * 实时到达还是事后打开，界面都能给出同一个答案。
      */
-    const lastTurnEnd = [...rt.sessions.sessionServiceFor(sessionId).events()]
-      .reverse()
-      .find((e) => e.type === "turn/end");
+    const allEvents = rt.sessions.sessionServiceFor(sessionId).events();
+    const lastTurnEnd = allEvents.findLast((e) => e.type === "turn/end");
     const lastTurnErrored =
       lastTurnEnd?.type === "turn/end" && lastTurnEnd.data.reason === "error";
     /*
@@ -2450,15 +2401,14 @@ ipcMain.handle(
      * 劈开，`turn/start` 与 `turn/end` 分属两页，界面会一直显示"正在执行"。
      * 更早的部分由 `lcode:session.pageHistory` 按游标补取。
      */
-    const allEvents = rt.sessions.sessionServiceFor(sessionId).events();
-    const windowed = sliceEventsByTurns(stripDiffHunks(stripStreamChunks(allEvents)), { turnLimit: INITIAL_TURN_WINDOW });
+    const windowed = sliceEventsByTurns(stripStreamChunks(allEvents), { turnLimit: INITIAL_TURN_WINDOW, conversation });
     return {
       // `sessions.meta` 的 `header` 才是带 workspace/title 的会话元数据；
       // 直接回整个 meta 会让渲染层读不到 workspace/title（标题栏显示“未设置工作区/未命名会话”）。
       meta: meta.header,
       history,
       stream: activeStream(allEvents),
-      events: windowed.events,
+      events: stripDiffHunks(windowed.events),
       /** 更早还有内容：界面据此决定是否显示"加载更早" */
       has_more_events: windowed.hasMore,
       repaired: resumed.repaired,
@@ -2508,8 +2458,8 @@ ipcMain.handle("lcode:session.pageHistory", async (_e: IpcMainInvokeEvent, input
     throw new Error("before_seq 必填");
   const rt = await agentRuntime();
   const events = rt.sessions.sessionServiceFor(sessionId).events();
-  const page = sliceEventsByTurns(stripDiffHunks(stripStreamChunks(events)), { turnLimit: HISTORY_TURN_PAGE, beforeSeq });
-  return { events: page.events, has_more_events: page.hasMore };
+  const page = sliceEventsByTurns(stripStreamChunks(events), { turnLimit: HISTORY_TURN_PAGE, beforeSeq });
+  return { events: stripDiffHunks(page.events), has_more_events: page.hasMore };
 });
 
 ipcMain.handle(
