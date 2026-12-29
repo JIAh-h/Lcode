@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { normalizePath } from '@lcode/util'
+import { createApprovalService } from '@lcode/approval'
+import { createLinuxSandbox } from '@lcode/sandbox-linux'
 import { rebuildIndex, openIndexDb } from '@lcode/session-persistence-sqlite'
 import { createAgentRuntime, type AgentRuntime } from './agent-runtime.ts'
 
@@ -45,11 +47,23 @@ async function apply(req: Parameters<typeof b.plugins.exchange.inspect>[0]) {
   expect(await b.plugins.exchange.apply(req, plan.seal)).toEqual([])
   return plan.receipt.group
 }
-it('创造模式导出遵循只读策略和桌面确认，取消后不报告成功', async () => {
+it.each(['native', 'unavailable'])('创造模式导出遵循只读策略和桌面确认，取消后不报告成功（%s）', async (mode) => {
   await a.dispose()
   let calls = 0
+  let approvals = 0
+  let consent = false
   a = await createAgentRuntime({
     home: normalizePath(join(root, 'creator')),
+    // No native helper: the policy must ask before the desktop offers a save dialog.
+    ...(mode === 'unavailable' ? { sandbox: createLinuxSandbox({ platform: 'linux' }) } : {}),
+    approval: createApprovalService({
+      channel: {
+        ask: async () => {
+          approvals++
+          return consent ? 'allowed-once' : 'rejected'
+        },
+      },
+    }),
     offerPluginExport: async (draft) => {
       calls++
       expect(draft.publisher).toBe(meta.publisher)
@@ -58,23 +72,28 @@ it('创造模式导出遵循只读策略和桌面确认，取消后不报告成�
   })
   const { session_id } = await a.sessions.create({ cwd: normalizePath(join(root, 'creator')) })
   const run = () =>
-    a.ctx
-      .get('tools')
-      .execute(
-        {
-          name: 'plugin_export',
-          arguments: JSON.stringify({ ...meta, selection: [{ id: 'demo.wallpaper', version: '1.0.0' }] }),
-          callId: 'export',
-        },
-        { signal: new AbortController().signal, scope: { sessionId: session_id, agentId: session_id } },
-      )
+    a.ctx.get('tools').execute(
+      {
+        name: 'plugin_export',
+        arguments: JSON.stringify({ ...meta, selection: [{ id: 'demo.wallpaper', version: '1.0.0' }] }),
+        callId: 'export',
+      },
+      { signal: new AbortController().signal, scope: { sessionId: session_id, agentId: session_id } },
+    )
   await a.ctx.get('permissionPresets').set('完全访问')
   expect((await run()).ok).toBe(false)
   a.ctx.get('workspaceTrust').setTrusted(normalizePath(join(root, 'creator')), true)
   await a.ctx.get('permissionPresets').set('只读')
   expect((await run()).ok).toBe(false)
   expect(calls).toBe(0)
+  expect(approvals).toBe(0)
   await a.ctx.get('permissionPresets').set('完全访问')
+  if (mode === 'unavailable') {
+    expect((await run()).ok).toBe(false)
+    expect(approvals).toBe(1)
+    expect(calls).toBe(0)
+  }
+  consent = true
   const result = await run()
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, value: { exported: false } })
   expect(calls).toBe(1)

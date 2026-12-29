@@ -41,7 +41,7 @@ try {
       if (!previous) await verifySandbox(cdp)
       else {
         const oldVersion = await cdp.eval('window.lcode.getVersion()')
-        const expected = process.env.LCODE_TEST_PREVIOUS_VERSION ?? '0.1.9'
+        const expected = process.env.LCODE_TEST_PREVIOUS_VERSION ?? '0.1.10'
         if (oldVersion !== expected) throw new Error('预期从 ' + expected + ' 升级，实际版本 ' + oldVersion)
         report('正在用旧版写入测试数据 ' + oldVersion)
       }
@@ -100,7 +100,14 @@ try {
         throw new Error(`portable 重启后落盘记录不完整：${JSON.stringify({ savedModel, defaultModel: persisted.defaultModel, savedSession })}`)
       }
       report(`portable 重启持久化通过：${second.elapsedMs} ms`)
-      if (process.argv.includes('--upgrade-on-runner')) await verifyInstalledAutomation(cdp, second.port)
+      if (process.argv.includes('--upgrade-on-runner')) {
+        const catalog = await cdp.eval('window.lcode.plugins.catalog()')
+        if (!Array.isArray(catalog?.groups) || !Array.isArray(catalog?.items)) {
+          throw new Error('升级后无法读取插件中心与共享包记录')
+        }
+        report('旧版索引迁移后插件中心可用')
+        await verifyInstalledAutomation(cdp, second.port)
+      }
       return { firstStartMs: first.elapsedMs, restartStartMs: second.elapsedMs, rendererFrames: first.rendererFrames }
     } finally {
       cdp.close()

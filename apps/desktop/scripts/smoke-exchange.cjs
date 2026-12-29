@@ -6,12 +6,25 @@ const { tmpdir } = require('node:os')
 const { spawnSync } = require('node:child_process')
 const { setTimeout: wait } = require('node:timers/promises')
 const templates = join(__dirname, '../resources/skills/lcode-plugin-creator/templates')
+const fixtures = join(__dirname, '../../../fixtures/plugin-exchange')
+const media = 'recipient.png'
 
 if (!process.versions.electron) {
   const root = fs.mkdtempSync(join(tmpdir(), 'lcode-share-'))
   const exe = process.env.PREVIEW_ELECTRON || require('./prepare-electron.cjs')()
   try {
-    for (const stage of ['author', 'reader', 'restart']) {
+    // In release checks this process is only the recipient. Never sign on the receiving machine.
+    const receive = process.argv.includes('--receive')
+    if (receive) {
+      for (const name of ['studio.lcode-bundle', 'studio-upgrade.lcode-bundle', 'fingerprint.txt'])
+        fs.copyFileSync(join(fixtures, name), join(root, name))
+      console.log(
+        'Receiving signed bundles from external author',
+        fs.readFileSync(join(root, 'fingerprint.txt'), 'utf8'),
+      )
+    }
+    fs.copyFileSync(join(__dirname, '../../../prototype/images/app_icon_white_card_1024.png'), join(root, media))
+    for (const stage of receive ? ['reader', 'restart'] : ['author', 'reader', 'restart']) {
       const id = stage === 'author' ? 'creator' : 'recipient'
       const env = {
         ...process.env,
@@ -31,6 +44,10 @@ if (!process.versions.electron) {
       if (child.error) throw child.error
       assert.equal(child.status, 0, stage)
       assert.ok(fs.existsSync(join(root, stage + '.ok')))
+    }
+    if (receive) {
+      assert.ok(!fs.existsSync(join(root, 'creator')))
+      assert.ok(!fs.existsSync(join(root, 'recipient', 'plugin-identity', 'publisher.pem')))
     }
     console.log('Plugin exchange · Electron passed')
   } finally {
@@ -64,6 +81,20 @@ if (!process.versions.electron) {
       throw Error(String(fn) + '\n' + (await js('document.body.innerText.slice(-900)')))
     }
     const has = (q) => until(() => js('!!document.querySelector(' + JSON.stringify(q) + ')'))
+    const wall = '[data-plugin="demo.wallpaper"]'
+    const checkWall = (opacity) =>
+      until(() =>
+        js(`document.querySelector('.studio-wall img')?.naturalWidth > 0 &&
+      document.querySelector('.studio-wall').style.opacity === "${opacity / 100}"`),
+      )
+    const setOpacity = async (opacity) => {
+      await js(`(() => {
+        const slider = document.querySelector('${wall} [data-key="opacity"]')
+        slider.value = ${opacity}
+        slider.dispatchEvent(new PointerEvent('pointerup', {bubbles:true}))
+      })()`)
+      await checkWall(opacity)
+    }
     const click = async (q) => {
       await has(q)
       await js('document.querySelector(' + JSON.stringify(q) + ').click()')
@@ -76,6 +107,10 @@ if (!process.versions.electron) {
       })()`)
     const checkReview = async () => {
       await has('.pc-review footer .pc-primary')
+      assert.equal(
+        await js('document.querySelector(".pc-identity code").textContent'),
+        fs.readFileSync(join(root, 'fingerprint.txt'), 'utf8').trim(),
+      )
       assert.ok(
         await js(`(() => {
         const page = document.querySelector('.pc-page')
@@ -96,6 +131,7 @@ if (!process.versions.electron) {
     const answer = async (yes) => {
       await until(() => win.contentView.children.length === 1)
       const page = win.contentView.children[0].webContents
+      await until(() => page.executeJavaScript('!!document.querySelector("#update-detail")'))
       assert.equal(await page.executeJavaScript('typeof window.lcode'), 'undefined')
       assert.ok(
         (await page.executeJavaScript('document.querySelector("#update-detail").innerText')).includes('demo.wallpaper'),
@@ -131,6 +167,7 @@ if (!process.versions.electron) {
       await until(() => js('document.querySelector(".pc-status")?.innerText.includes("studio.lcode-bundle")'))
       const fingerprint = (await js('document.querySelector(".pc-status").innerText')).split(' ').at(-1)
       assert.match(fingerprint, /^[0-9a-f]{64}$/)
+      fs.writeFileSync(join(root, 'fingerprint.txt'), fingerprint)
       const folder = join(root, 'wallpaper-upgrade')
       fs.cpSync(join(templates, 'studio-wallpaper'), folder, { recursive: true })
       const manifest = join(folder, 'lcode.json')
@@ -167,6 +204,12 @@ if (!process.versions.electron) {
       }
       await has('.pc-card details')
       assert.equal((await api('catalog')).items.filter((i) => i.active).length, 3)
+      await has('[data-plugin="demo.usage"]')
+      file = join(root, media)
+      await click(wall + ' [data-key="wall"]')
+      await checkWall(35)
+      await setOpacity(62)
+      console.log('Publisher verified. Cancel left no records. Three plugins active, recipient media applied at 62%.')
       const search = (text) => fill('.pc-tools input', text)
       await search('unmatched')
       await has('.pc-empty')
@@ -197,9 +240,13 @@ if (!process.versions.electron) {
       await until(async () =>
         (await api('catalog')).items.some((i) => i.active && i.id === 'demo.wallpaper' && i.version === '1.1.0'),
       )
+      await checkWall(62)
+      await setOpacity(48)
+      console.log('Upgrade 1.0.0 -> 1.1.0 passed. New notification grant shown, media and opacity retained.')
+      await has('.pc-card details')
       if (!(await js('document.querySelector(".pc-card details").open'))) await click('.pc-card summary')
       await click('.pc-component button')
-      await has('.pc-settings .ext-panel')
+      await has('.pc-settings .ext-panel [data-plugin="demo.checks"]')
       await capture('pc-settings')
       await click('.pc-setting-nav button:nth-child(2)')
       await has('.bplug-grid')
@@ -208,17 +255,28 @@ if (!process.versions.electron) {
     } else {
       await has('.pc-card details')
       assert.equal((await api('catalog')).items.filter((i) => i.active).length, 3)
+      await checkWall(48)
       await click('.pc-card footer button:nth-child(2)')
       await click('.pc-review footer .pc-primary')
       await answer(true)
       await until(async () =>
         (await api('catalog')).items.some((i) => i.active && i.id === 'demo.wallpaper' && i.version === '1.0.0'),
       )
+      await checkWall(62)
       await click('.pc-remove')
       await click('.pc-review .pc-danger')
       await answer(true)
       await has('.pc-empty')
       assert.equal((await api('catalog')).items.length, 0)
+      await until(() =>
+        js('!document.querySelector(\'.studio-wall, [data-plugin="demo.wallpaper"], [data-plugin="demo.usage"]\')'),
+      )
+      assert.ok(
+        fs
+          .readFileSync(join(root, media))
+          .equals(fs.readFileSync(join(__dirname, '../../../prototype/images/app_icon_white_card_1024.png'))),
+      )
+      console.log('Restart at 48%, rollback to 62%, uninstall and original media integrity passed.')
     }
     fs.writeFileSync(join(root, stage + '.ok'), 'ok')
   }

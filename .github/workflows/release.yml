@@ -96,6 +96,14 @@ jobs:
         timeout-minutes: 5
         run: pnpm --filter @lcode/desktop smoke:updater
 
+      - name: 接收独立设备签发的插件组合包，验证权限、升级、重启、回退与卸载
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          pnpm --filter @lcode/desktop build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --filter @lcode/desktop smoke:exchange --receive
+
       # ── 打包 ──
       - name: 打包安装器与便携版
         env:
@@ -136,12 +144,12 @@ jobs:
         timeout-minutes: 5
         run: pnpm --filter @lcode/desktop smoke:ui-preview
 
-      - name: 真实安装器从 v0.1.9 升级，验证已有会话和登录启动
+      - name: 真实安装器从 v0.1.10 升级，验证已有会话、插件中心和登录启动
         timeout-minutes: 8
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          LCODE_TEST_PREVIOUS_VERSION: '0.1.9'
+          LCODE_TEST_PREVIOUS_VERSION: '0.1.10'
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '需要临时 Windows runner' }
@@ -150,7 +158,7 @@ jobs:
           $old = Join-Path $env:RUNNER_TEMP "Lcode-Setup-$previous.exe"
           $dest = Join-Path $env:RUNNER_TEMP 'LcodeUpgrade'
           Invoke-WebRequest "https://github.com/JIAh-h/Lcode/releases/download/v$previous/Lcode-Setup-$previous.exe" -OutFile $old -MaximumRetryCount 2
-          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '845441C443B62BF91E2115E33EFFFC59CD1A9B4483084A2BBA8E548E1B051021') { throw '旧安装器摘要不匹配' }
+          if ((Get-FileHash -Algorithm SHA256 $old).Hash -ne '3D89C71E7A31389305B1942645943FD137B5A89D57970AE30A77A55D808AD435') { throw '旧安装器摘要不匹配' }
           $process = Start-Process -FilePath $old -ArgumentList '/S',"/D=$dest" -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "旧版安装失败 $($process.ExitCode)" }
           $env:LCODE_TEST_EXE = Join-Path $dest 'Lcode.exe'
@@ -174,15 +182,16 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body: |
-            ## v0.1.10 · 界面优化与问题修复
+            ## v0.2.0 · 开放插件生态
 
-            - **会话进度更清晰。** 助手的处理说明保留在对应步骤，连续的文件查阅等操作合并为可展开的摘要。审批、失败和最终答复单独展示。
-            - **在对话里直接看成果。** 在可信工作区生成单文件 HTML 动画或插图后，可以直接预览。继续让 Lcode 修改同一文件，画面会随写入更新。可在「设置 → 常规 → 产物预览」调整自动展示。
-            - **多个文件一起看。** 点击「展开」或右上角的「+」打开文件标签，切换查看图片、Markdown 和源码。支持查找、缩放和专注查看。
-            - **修复历史会话问题。** 解决长会话偶尔打不开、预览会话后无法继续发送、切换会话后仍显示上一次错误的问题。加载失败时可以就地重试。
-            - **文件列表和任务清单更准确。** 隐藏本轮创建后又删除的临时文件，改进指定文件的检索和多步骤任务的进度跟踪。
+            - **分享自己的插件。** 在侧栏「插件中心 → 本地创作」导出 SDK 2 插件，或多选后导出组合包。接收方可从本地文件导入。本版不含在线市场。
+            - **安装前检查变更。** 查看发布者指纹、组件版本、服务依赖和新增权限。首次安装请通过独立渠道向作者核对指纹，署名由作者填写。
+            - **管理整个组合。** 支持升级、停用、重新启用、回退和卸载。插件偏好与服务绑定可在「设置 → 插件」调整。
+            - **改进长会话体验。** 加快长会话首屏加载，轮次导航随会话区域移动，已恢复的查阅错误收进执行记录。
 
-            [查看预览支持的格式与使用限制](https://github.com/JIAh-h/Lcode/blob/v0.1.10/docs/39-产物与文件预览.md)
+            升级会迁移本地索引，旧版无法直接打开新版索引。如需降级，请在升级前关闭应用并备份数据目录。版本范围不含 0.2.0 的旧插件需要作者提供兼容版本。
+
+            [查看分享、安装与升级说明](https://github.com/JIAh-h/Lcode/blob/v0.2.0/docs/40-开放插件生态.md)
 
             ## 安装
 

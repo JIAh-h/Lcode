@@ -1,6 +1,6 @@
 {
   "name": "@lcode/lsp-stdio",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "description": "LSP stdio 实现",
   "type": "module",
   "private": true,
