@@ -65,6 +65,7 @@ export interface PluginLifecycleManagerOptions {
 }
 
 export interface PluginInstallationStore {
+  assertIndependent?(id: string): void
   selectStudio?(input: { id: string; version: string }): Promise<void>
   activationSource(input: { readonly id: string; readonly version: string }): Promise<PluginLifecycleTarget>
   setEnabled(input: { readonly id: string; readonly version: string; readonly enabled: boolean }): Promise<void>
@@ -395,6 +396,20 @@ export class InstalledPluginLifecycleService {
     readonly studio?: StudioHost,
   ) {}
 
+  async stageExchange(targets: PluginLifecycleTarget[], stop: { id: string; version: string }[], choices: Record<string,Record<string,string>>) {
+    const studio = this.studio!
+    const batch = await studio.stageExchange(targets, choices)
+    return {
+      discard: batch.discard,
+      activate: async () => {
+        for (const ref of stop) studio.stop(ref)
+        batch.activate()
+        for (const t of targets) this.lifecycle.registerClientOnly(t)
+        for (const ref of stop) await this.lifecycle.deactivateByKey(ref.id + '@' + ref.version)
+      },
+    }
+  }
+
   async activate(input: { readonly id: string; readonly version: string }): Promise<ActivePlugin> {
     const target = await this.installations.activationSource(input)
     if (target.manifest.contributes.studio) {
@@ -438,6 +453,7 @@ export class InstalledPluginLifecycleService {
   }
 
   async deactivate(input: { readonly id: string; readonly version: string }): Promise<void> {
+    this.installations.assertIndependent?.(input.id)
     this.studio?.stop(input)
     await this.lifecycle.deactivateByKey(`${input.id}@${input.version}`)
     await this.installations.setEnabled({ ...input, enabled: false })

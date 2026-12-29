@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { CenterCatalog, CenterRequest, CenterResult } from './plugin-exchange.ts'
 import type { UpdateAppearance } from './update-confirm.ts'
 import type { Panel, Request } from '@lcode/automation'
 import type { BrowserPreview } from './ui-preview.ts'
@@ -335,6 +336,12 @@ const api = {
     },
   },
   plugins: {
+    catalog: (): Promise<CenterCatalog> => ipcRenderer.invoke('lcode:plugins.catalog'),
+    exchange: (request: CenterRequest, appearance?: UpdateAppearance): Promise<CenterResult> => ipcRenderer.invoke('lcode:plugins.exchange', request, appearance),
+    onChange: (handler: () => void) => {
+      ipcRenderer.on('lcode:plugins.changed', handler)
+      return () => { ipcRenderer.off('lcode:plugins.changed', handler) }
+    },
     list: (): Promise<unknown> => ipcRenderer.invoke('lcode:plugins.list'),
     inspect: (): Promise<unknown> => ipcRenderer.invoke('lcode:plugins.inspect'),
     install: (input: unknown): Promise<unknown> => ipcRenderer.invoke('lcode:plugins.install', input),

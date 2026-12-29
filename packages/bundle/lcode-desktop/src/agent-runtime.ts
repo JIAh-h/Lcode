@@ -47,6 +47,7 @@ export interface AgentRuntimeOptions {
   readonly confirmPlugin?: (ref: { id: string; version: string }) => Promise<boolean>
   readonly confirmLegacyCheck?: (label: string) => Promise<boolean>
   readonly onPluginChange?: (id: string) => void
+  readonly offerPluginExport?: OfferPluginExport
   readonly home?: string | undefined
   /** 复用已建好的服务（主进程里与设置页共享同一个 ctx） */
   readonly services?: DesktopServices | undefined
@@ -148,7 +149,7 @@ import { LocalPluginRegistry, type PluginInfo } from '@lcode/plugin-registry'
 import { StudioHost, studioCatalog, createInProcessPluginHost, createPluginRouteRegistry, InstalledPluginLifecycleService, PluginLifecycleManager, type PluginRouteRegistry } from '@lcode/plugin-host'
 import { createLocalSkillFilesystem } from '@lcode/skill-filesystem'
 import { registerSkillTools } from '@lcode/tool-skill'
-import { createPluginInstallTool, createPluginVerifyTool } from '@lcode/tool-plugin'
+import { createPluginExportTool, type OfferPluginExport, createPluginInstallTool, createPluginVerifyTool } from '@lcode/tool-plugin'
 import { registerStudioTools, registerUiTools } from './studio-services.ts'
 import { verifyPluginInSandbox } from './plugin-verify.ts'
 import { createLocalAgentPresets, type PresetSnapshot } from '@lcode/agent-presets'
@@ -313,6 +314,7 @@ export interface AgentRuntime {
 }
 
 export interface PluginRuntimeService {
+  readonly exchange: ReturnType<LocalPluginRegistry['sharing']>
   readonly studio: StudioHost
   source(input: { id: string; version: string }): ReturnType<LocalPluginRegistry['activationSource']>
   list(): readonly PluginInfo[]
@@ -1122,6 +1124,9 @@ function mountExtensionsBundle(
    * 通过，而不是让用户点"安装"才发现问题。
    */
   const unregisterStudio = registerStudioTools({ ctx, sessions }, lifecycleService.studio!, services.home, options.approval)
+  const unregisterExport = options.offerPluginExport && ctx.get('tools').register(createPluginExportTool(
+    normalizePath(join(services.home,'plugin-identity')), options.offerPluginExport,
+  ))
   const unregisterInspect = ctx.get('tools').register({
     name: 'plugin_inspect',
     description: '查询实际产品和 SDK。manifest 给出精确的清单格式，contract 说明控件字段、返回值和权限，创作或升级插件前先查询。',
@@ -1137,6 +1142,8 @@ function mountExtensionsBundle(
       const studio = lifecycleService.studio!
       const active = studio.list()
       return JSON.parse(JSON.stringify({ ...studioCatalog(product.version), template,
+        distribution: { sdk:2, entry:'./index.js', maxMembers:16, formats:['.lcode-plugin','.lcode-bundle'],
+          exportTool: options.offerPluginExport ? 'plugin_export' : undefined },
         installed: registry.list().map(({ id, version, state, contributes, permissions }) => ({
           id, version, state, sdk: contributes.studio?.sdk ?? 1,
           ...(contributes.studio ? { slots: contributes.studio.slots, grants: contributes.studio.grants, actions: contributes.studio.actions, permissions,
@@ -1165,11 +1172,17 @@ function mountExtensionsBundle(
   const unregisterPlugins = ctx.set('plugins', lifecycleService)
   const facade: ExtensionFacade = {
     plugins: {
+      exchange: registry.sharing({
+        preview: target => lifecycleService.studio!.preview(target),
+        review: (targets,stop,choices) => lifecycleService.studio!.reviewExchange(targets,stop,choices),
+        stage: (targets,stop,choices) => lifecycleService.stageExchange(targets,stop,choices),
+        forget: ref => lifecycleService.studio!.forget(ref),
+      }),
       studio: lifecycleService.studio!,
       source: (input) => registry.activationSource(input),
       list: () => registry.list(),
       installLocal: async (path) => await registry.install({ source: { kind: 'local', path } }),
-      async activate(input) { await lifecycleService.activate(input) },
+      async activate(input) { registry.assertIndependent(input.id); await lifecycleService.activate(input) },
       async deactivate(input) { await lifecycleService.deactivate(input) },
       async uninstall(input) { await lifecycleService.uninstall(input) },
       inspect: () => lifecycleService.inspect(),
@@ -1202,6 +1215,7 @@ function mountExtensionsBundle(
     dispose: async () => {
       unregisterSkillTools()
       unregisterPluginInstall()
+      unregisterExport?.()
       unregisterInspect()
       unregisterStudio()
       unregisterPluginVerify()

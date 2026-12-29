@@ -35,6 +35,7 @@ import { createApprovalService } from "@lcode/approval";
 import { initLogger, log } from "./logger.ts";
 import { initAutoUpdate, registerUpdateIpc } from "./updater.ts";
 import { hideToTray, installAutomation, stopAutomation } from './automation.ts'
+import { installExchange, savePackage } from './plugin-exchange.ts'
 import { installPreviewHost } from './preview-host.ts'
 import { browserDriver } from './ui-browser.ts'
 import { windowsDriver, type Image as UiImage } from '@lcode/tool-ui'
@@ -1333,6 +1334,10 @@ async function agentRuntime(): Promise<AgentRuntime> {
           message: label, detail: '验证会在应用进程中运行此插件的代码。只允许来自可信来源的插件。',
           buttons: ['取消', '允许运行'], defaultId: 0, cancelId: 0 })).response === 1,
         onPluginChange: id => notifyPluginsChanged('install', id),
+        offerPluginExport: async (draft,signal) => {
+          if (!uiPreviewWindow || uiPreviewWindow.isDestroyed()) throw Error('请先打开桌面窗口')
+          return savePackage(uiPreviewWindow,(await agentRuntime()).plugins.exchange,draft.selection,draft,signal)
+        },
         approval: createApprovalService({ channel: approvalChannel }),
         builtinSkillsDir: join(__dirname, "skills"),
         fsWorkerSource: readFsWorkerSource(),
@@ -1827,6 +1832,7 @@ function registerPluginAssetProtocol(): void {
 }
 
 function publicPlugins(rt: AgentRuntime) {
+  const groups = rt.plugins.exchange.catalog().groups
   const active = new Set(rt.plugins.inspect().map((entry) => `${entry.id}@${entry.version}`));
   return rt.plugins.list().map((entry) => ({
     id: entry.id,
@@ -1835,12 +1841,22 @@ function publicPlugins(rt: AgentRuntime) {
     active: active.has(`${entry.id}@${entry.version}`),
     source: entry.source,
     installedAt: entry.installedAt,
+    managed: groups.some(g => g.current.refs.some(r => r.id === entry.id)),
     permissions: entry.permissions,
     contributes: entry.contributes,
   }));
 }
 
-ipcMain.handle('lcode:plugins.list', async () => publicPlugins(await agentRuntime()));
+ipcMain.handle('lcode:plugins.list', async () => {
+  const rt = await agentRuntime()
+  return Promise.all(publicPlugins(rt).map(async entry => {
+    if (!entry.contributes.studio) return entry
+    try {
+      const { manifest } = await rt.plugins.source(entry)
+      return { ...entry, name: manifest.name }
+    } catch { return entry } // Keep a damaged snapshot visible for cleanup.
+  }))
+})
 ipcMain.handle('lcode:plugins.inspect', async () => (await agentRuntime()).plugins.inspect());
 
 /*
@@ -4004,6 +4020,7 @@ app.whenReady().then(() => {
   registerPluginAssetProtocol();
   const mainWindow = createMainWindow();
   installAutomation(mainWindow, agentRuntime);
+  installExchange(mainWindow, agentRuntime, id => notifyPluginsChanged('install', id));
   /*
    * 自动更新：注册 IPC（渲染层随时可读状态），并在启动 15 秒后查一次。
    *

@@ -6,6 +6,7 @@ const paths = {
   layers: 'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
   copy: 'M9 9h12v12H9ZM5 15H3V3h12v2',
+  plugins: 'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM17.5 14v7M14 17.5h7',
   automation: 'M12 3a9 9 0 1 0 9 9M12 7v5l3.5 2M19 2v6m-3-3h6',
   explore: 'M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15ZM16 16l5 5M8 10.5h5m-2.5-2.5v5',
   build: 'M7 6l-6 6 6 6M17 6l6 6-6 6M14 3l-4 18',

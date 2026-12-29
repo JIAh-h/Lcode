@@ -611,6 +611,10 @@ CREATE INDEX IF NOT EXISTS idx_plugins_source  ON plugins (source);
 | `source` / `engines_lcode` | TEXT | CHECK / NOT NULL | 不满足 `engines` 即拒绝激活（`EX-INCOMPATIBLE`） |
 | `granted_at` | INTEGER | 可空 | NULL = 权限未确认 |
 
+#### 3.11.1 `plugin_receipts`（迁移 5）
+
+单行表。主键 `singleton` 固定为 1，`state TEXT NOT NULL` 保存[分享包](./40-开放插件生态.md)的当前版本、历史收据、发布者指纹、摘要、成员引用与借用状态。与 `plugins` 一起提交和重建。仅登记本地文件导入，来源列使用 `local`。分享快照目录为 `plugins/shared-<随机后缀>`，按安装记录定位。私钥、脚本正文与用户配置不进入收据。
+
 ### 3.12 `jobs`
 
 **职责**：后台任务（`jobs.*`）。**运行态是活体、非持久的**（[21 §2.10](./21-接口契约与错误码总表.md#210-jobs)）；本表只存**结算快照**。

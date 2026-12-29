@@ -4,6 +4,7 @@ import { hasUpdate, UpdateContext, type UpdateState } from '../store/updateState
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { version as APP_VERSION } from '../../package.json'
 import type { ReactNode } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { SettingsFrame } from '../components/SettingsFrame.tsx'
 import { PluginSlot } from '../store/clientPlugins.tsx'
 import { useClientPlugins } from '../store/ClientPluginProvider.tsx'
@@ -3002,6 +3003,8 @@ function AgentPresetSection() {
 /* ───────── 分区：插件 ───────── */
 
 interface PluginEntry {
+  readonly managed?: boolean
+  readonly name?: string
   readonly id: string
   readonly version: string
   readonly state: 'installed' | 'enabled'
@@ -3077,6 +3080,11 @@ function BuiltinPluginCard({
 }
 
 function PluginSection() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [section, setSection] = useState('已安装')
+  const grants: Record<string, string> = { storage: '私有存储', usage: '用量统计', media: '所选媒体', notify: '通知', model: '模型', git: 'Git 变更', ui: '界面操作' }
+  const center = () => navigate('/plugins', { replace: true })
   const [catalog, setCatalog] = useState<BuiltinPluginCatalog | null>(null)
   const [catalogError, setCatalogError] = useState(false)
   const [mode, setMode] = useState<BuiltinPluginModeId>('standard')
@@ -3090,7 +3098,7 @@ function PluginSection() {
    * 插件可以只做能力不做界面；声明了 `settings.section` 的那些才值得展开，
    * 所以按钮只对它们显示——不然点开是一片空白，比没有入口更糟。
    */
-  const [managing, setManaging] = useState<string | null>(null)
+  const [managing, setManaging] = useState<string | null>(location.state?.plugin ?? null)
   /*
    * **有插件改动尚未生效**（启停/安装/卸载之后为 true）。
    *
@@ -3142,6 +3150,7 @@ function PluginSection() {
     })
   }
   useEffect(refresh, [])
+  useEffect(() => window.lcode.plugins.onChange(refresh), [])
   const install = async (): Promise<void> => {
     const path = await window.lcode.chooseFolder(t('选择插件文件夹'))
     if (!path) return
@@ -3216,10 +3225,16 @@ function PluginSection() {
   )
   return (
     <>
-      <h2>{t('插件')}</h2>
-      <div className="sub">{t('系统与所有会话共用；内置能力可在此关闭，改动后重启生效。')}</div>
-
-      <div className="sect">
+      <div className="pc-setting-head">
+        <h2>{t('插件')}</h2>
+        <button className="pc-setting-link" onClick={center}><Glyph name="plugins" size={15}/>{t('插件中心')}</button>
+      </div>
+      <div className="sub">{t('调整插件偏好和服务绑定。导入、分享和版本管理请前往插件中心。')}</div>
+      <div className="pc-setting-nav">
+        {['已安装','会话插件','全局插件'].map(label=><button key={label} aria-pressed={section===label}
+          onClick={()=>setSection(label)}>{t(label)}{label==='已安装'?' · '+plugins.length:''}</button>)}
+      </div>
+      {section==='会话插件' && <div className="sect">
         <div className="sh2">
           {t('会话插件')}
           {catalog !== null && catalog.modes.length > 0 ? (
@@ -3252,9 +3267,9 @@ function PluginSection() {
         ) : (
           <div className="bplug-grid">{sessionPlugins.map(renderCard)}</div>
         )}
-      </div>
+      </div>}
 
-      <div className="sect">
+      {section==='全局插件' && <div className="sect">
         <div className="sh2">{t('全局插件')}</div>
         <div className="sub">{t('系统与所有会话共用')}</div>
         {catalogError ? null : catalog === null ? (
@@ -3282,11 +3297,11 @@ function PluginSection() {
             })}
           </div>
         )}
-      </div>
+      </div>}
 
-      <div className="sect">
+      {section==='已安装' && <><div className="sect pc-settings">
         <div className="sh2">
-          {t('第三方插件')}
+          {t('插件与服务')}
           <span className="sh2-actions">
             {/*
               * **重启刷新**：只在真有插件改动时出现。
@@ -3326,8 +3341,8 @@ function PluginSection() {
         </div>
         <div className="sub">{t('SDK 2 插件使用受限脚本。旧版插件会直接运行应用代码，请仅启用可信来源。')}</div>
         {plugins.length > 0 ? (
-          <div className="modelList ext-list bplug-scroll">
-            {plugins.map((plugin) => {
+          <div className="modelList ext-list">
+            {[...plugins].sort((a,b) => Number((b.id+'@'+b.version) === location.state?.plugin) - Number((a.id+'@'+a.version) === location.state?.plugin) || Number(b.active) - Number(a.active)).map((plugin) => {
               const key = `${plugin.id}@${plugin.version}`
               const tools = plugin.contributes.tools ?? []
               const prompts = plugin.contributes.promptSections ?? []
@@ -3345,17 +3360,17 @@ function PluginSection() {
               return (
                 <div key={key} data-extension={key}>
                   <div className="mrow ext-row">
-                    <span className="mic">⬡</span>
+                    <span className="pc-settings-icon"><Glyph name={plugin.managed?'layers':'plugins'} size={17}/></span>
                     <div className="ext-main">
                       <div className="mnm">
-                        <code className="mono">{plugin.id}</code>
+                        <code className="mono" title={plugin.id}>{plugin.name || plugin.id}</code>
                         <span className="ext-version">v{plugin.version}</span>
                         <span className={'ext-tag' + (plugin.active ? ' on' : '')}>
                           {plugin.active ? t('运行中') : t('未启动')}
                         </span>
                       </div>
                       <div className="msrc ext-desc">
-                        {studio ? 'SDK 2 · ' + (studio.grants.join(' · ') || t('按需授权')) : <>{t('工具')}：{tools.length === 0 ? t('无') : tools.join('、')} · {t('提示段')}：{prompts.length === 0 ? t('无') : prompts.join('、')}</>}
+                        {studio ? 'SDK 2 · ' + (studio.grants.map(g => t(grants[g] ?? g)).join(' · ') || t('按需授权')) : <>{t('工具')}：{tools.length === 0 ? t('无') : tools.join('、')} · {t('提示段')}：{prompts.length === 0 ? t('无') : prompts.join('、')}</>}
                       </div>
                     </div>
                     <span className={studio ? 'macts studio-actions' : 'macts'}>
@@ -3370,12 +3385,14 @@ function PluginSection() {
                           {studio ? open ? t('收起') : plugin.active ? t('插件设置') : t('预览插件') : open ? '▾' : '⚙'}
                         </button>
                       )}
+                      {plugin.managed ? <button type="button" onClick={center}>{t('版本管理')}</button> : <>
                       {plugin.active ? (
                         <button type="button" title={t('停用插件')} aria-label={t('停用插件')} disabled={busy !== undefined} onClick={() => void operate('deactivate', plugin)}>{studio ? t('停用插件') : '⏸'}</button>
                       ) : (
                         <button type="button" title={startLabel} aria-label={startLabel} disabled={busy !== undefined} onClick={() => void operate('activate', plugin)}>{studio ? startLabel : '▶'}</button>
                       )}
                       <button type="button" title={t('卸载插件')} aria-label={t('卸载插件')} disabled={busy !== undefined} onClick={() => setUninstalling(plugin)}>✕</button>
+                      </>}
                     </span>
                   </div>
                   {/*
@@ -3402,7 +3419,7 @@ function PluginSection() {
       <div className="warnrow" style={{ marginTop: 16 }}>
         <span className="wt">{t('安全')}</span>
         <span>{t('安装时只校验和复制快照。启用前请核对来源和权限，切换版本可恢复该版本的配置。')}</span>
-      </div>
+      </div></>}
       {uninstalling !== null ? (
         <ConfirmDialog
           title={t('卸载插件')}

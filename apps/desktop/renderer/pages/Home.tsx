@@ -172,12 +172,13 @@ export function HomePage() {
     void listAgentPresets().then((result) => {
       if (!alive) return
       setAgentPresets(result.presets.filter((item) => item.available))
-      if (result.current?.preset !== undefined) setAgentPreset(result.current.preset)
+      if (location.state?.createPlugin && result.presets.some(p => p.id === 'creator' && p.available)) setAgentPreset('creator')
+      else if (result.current?.preset !== undefined) setAgentPreset(result.current.preset)
     })
     return () => {
       alive = false
     }
-  }, [])
+  }, [location.key])
 
   /* 点击「选择项目」弹窗外部、或按 Esc 时收起（与 AppShell 菜单栏同一套交互） */
   useEffect(() => {

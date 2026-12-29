@@ -4,7 +4,7 @@
   "name": "GitHub 发布草稿",
   "version": "1.0.0",
   "engines": {
-    "lcode": ">=0.1.7 <0.2.0"
+    "lcode": ">=0.1.7 <0.3.0"
   },
   "entry": "./index.js",
   "permissions": {},

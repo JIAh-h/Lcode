@@ -744,6 +744,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </svg>
                 {t('打开文件夹…')}
               </a>
+              <a href="#/plugins" aria-current={pathname === '/plugins' ? 'page' : undefined} onClick={e => { e.preventDefault(); if (pathname !== '/plugins') navigate('/plugins') }}>
+                <Glyph name="plugins" size={15}/>{t('插件中心')}
+              </a>
               <a href="#automation" onClick={e => { e.preventDefault(); setAutomationOpen(true) }}>
                 <Glyph name="automation" size={15}/>{t('自动化')}
               </a>

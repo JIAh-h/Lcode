@@ -12,6 +12,7 @@ export { Automation } from '@lcode/automation-local'
  */
 
 export { createAgentRuntime } from './agent-runtime.ts'
+export { MAX_PACKAGE_BYTES, type ExchangeRequest, type Publisher } from '@lcode/plugin-registry'
 export type { AgentRuntime, AgentRuntimeOptions } from './agent-runtime.ts'
 export type { LspServerDef } from '@lcode/lsp-local'
 export type { McpServerConfig, McpServerStatus } from '@lcode/mcp-local'

@@ -66,6 +66,12 @@ function description(d: Draft, s: Scope, trial: boolean) {
   ].filter(Boolean).join('\n')
 }
 
+export function affectedAutomations(keys: string[]) {
+  if (!runner) throw Error('自动化正在初始化，请稍后重试')
+  return runner.snapshot().rules.filter(r => r.status !== 'revoked' && r.status !== 'completed' &&
+    r.scope.plugins.some(id => keys.includes(id))).map(r => r.name)
+}
+
 export function installAutomation(win: BrowserWindow, runtime: () => Promise<AgentRuntime>) {
   try {
     if (existsSync(preference()) && readFileSync(preference(), 'utf8') === 'on') {

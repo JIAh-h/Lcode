@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { assertIndependent, PluginExchange, type ExchangeHost } from "./exchange.ts";
+export { type ExchangeRequest, type PluginExchange } from "./exchange.ts";
+export { MAX_PACKAGE_BYTES, type Publisher } from "./archive.ts";
 import {
   copyFile,
   lstat,
@@ -74,6 +77,18 @@ interface PluginRow {
  * 后续 P6-03 的 utility host 只能消费本注册表已验证的安装记录。
  */
 export class LocalPluginRegistry {
+  sharing(host: ExchangeHost) {
+    return new PluginExchange(this, {
+      home: this.options.home,
+      db: () => this.db,
+      compatible: range => assertCompatible(range, this.options.coreVersion),
+      hash: hashDirectory,
+      enqueue: operation => this.enqueue(operation),
+    }, host);
+  }
+
+  assertIndependent(id: string) { assertIndependent(this.db, id); }
+
   private readonly now: () => number;
   private writes: Promise<void> = Promise.resolve();
   /** 注入的显式连接（测试用）；生产路径走 `db` getter 每次现取 */
@@ -155,6 +170,7 @@ export class LocalPluginRegistry {
       const db = this.db;
       db.transaction(() => {
         const row = this.row(input);
+        if (!this.list().some(p => p.id === input.id && p.version === input.version && p.state === 'enabled')) this.assertIndependent(input.id);
         if (!JSON.parse(row.contributes_json).studio) throw manifestInvalid("非 SDK 2 插件");
         if (this.list().some(p => p.id === input.id && !p.contributes.studio)) throw manifestInvalid("不同宿主的插件不能共享 id");
         db.prepare("UPDATE plugins SET enabled = (version = ?), activated_at = CASE WHEN version = ? THEN ? END WHERE id = ?")
@@ -169,6 +185,7 @@ export class LocalPluginRegistry {
     readonly enabled: boolean;
   }): Promise<void> {
     await this.enqueue(async () => {
+      this.assertIndependent(input.id);
       this.row(input);
       this.db
         .prepare(
@@ -183,6 +200,7 @@ export class LocalPluginRegistry {
     readonly version: string;
   }): Promise<void> {
     await this.enqueue(async () => {
+      this.assertIndependent(input.id);
       const row = this.row(input);
       const root = join(this.options.home, "plugins");
       if (!isInside(root, row.install_path)) {
@@ -226,6 +244,7 @@ export class LocalPluginRegistry {
         throw manifestInvalid("插件源目录不能包含 Lcode 插件安装目录");
       await snapshotDirectory(source, staging);
       const manifest = await readManifest(staging);
+      this.assertIndependent(manifest.id);
       await validatePackage(staging, manifest);
       assertCompatible(manifest.engines.lcode, this.options.coreVersion);
       const contentHash = await hashDirectory(staging);

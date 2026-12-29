@@ -84,6 +84,13 @@ export async function renderStudio(source: string, ctx: StudioContext): Promise<
   })
 }
 
+export async function checkStudioAction(source: string) {
+  await isolated(source, { slot: 'agent', today: '', config: {}, storage: {}, usage: [] }, async vm => {
+    if (decode(vm, 'JSON.stringify(typeof action === "function")') !== true)
+      throw Error('声明动作时需要 function* action(ctx, name)')
+  })
+}
+
 export async function checkStudioProvider(source: string) {
   await isolated(source, { slot: 'service', today: '', config: {}, storage: {}, usage: [] }, async vm => {
     if (decode(vm, 'JSON.stringify(typeof service === "function")') !== true)

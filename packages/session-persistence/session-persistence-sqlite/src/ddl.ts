@@ -65,7 +65,7 @@ export const SQLITE_PRAGMAS: readonly string[] = [
  * | 3 | `steps.cache_read_tokens`：提示缓存命中量（docs/09 §3.2.1） |
  * | 4 | 连续流片段按范围定位，FTS 复用消息投影的虚拟分词列 |
  */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 /** 本版本迁移的可读名（写进 `schema_migrations.name`，用于日志） */
 export const SCHEMA_NAME = '0001-initial-schema'

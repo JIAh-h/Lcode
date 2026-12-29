@@ -8,7 +8,7 @@ import type { ToolExecution } from '@lcode/tools'
 import { ServiceGraph, keyOf, validatePayload } from './service-graph.ts'
 import type { PluginManifest } from '@lcode/plugin-manifest'
 import { studioCatalog, type StudioContext, type StudioRef, type StudioSlot, type StudioValues, type StudioSnapshot, type UsageRow, type StudioEffect, type ServiceRequest } from '@lcode/plugin-sdk'
-import { checkStudioProvider, renderStudio, runStudioAction, validateSetting, values } from './studio-vm.ts'
+import { checkStudioAction, checkStudioProvider, renderStudio, runStudioAction, validateSetting, values } from './studio-vm.ts'
 import type { PluginLifecycleTarget } from './lifecycle.ts'
 
 export { studioCatalog }
@@ -96,11 +96,12 @@ export class StudioHost {
     return snapshot(g, [])
   }
 
-  async prepare(target: PluginLifecycleTarget, preview = false): Promise<Guest> {
+  async prepare(target: PluginLifecycleTarget, preview = false, staged = false): Promise<Guest> {
     const { manifest, entryPath } = target
     if (!manifest.contributes.studio || (await stat(entryPath)).size > studioCatalog('').limits.entryBytes) throw Error('SDK 或入口大小不支持')
     const source = await readFile(entryPath, 'utf8')
     if (manifest.contributes.studio.provides?.length) await checkStudioProvider(source)
+    if (manifest.contributes.studio.actions?.length && (preview || staged)) await checkStudioAction(source)
     let data = blank()
     if (preview) return { manifest, source, data, cancel: new AbortController() }
     try {
@@ -117,9 +118,82 @@ export class StudioHost {
       if (prior) data = { bindings: { ...prior.data.bindings }, config: { ...prior.data.config }, storage: {}, media: manifest.contributes.studio.grants.includes('media') ? { ...prior.data.media } : {} }
     }
     const g = { manifest, source, data, cancel: new AbortController() }
-    await snapshot(g, [])
-    await this.persist(g, data)
+    const checked = await snapshot(g, [])
+    if (staged) {
+      for (const view of Object.values(checked.views)) for (const node of view.nodes) {
+        if (node.key && ['input','number','range','select','toggle'].includes(node.type) && Object.hasOwn(data.config,node.key))
+          validateSetting(node, data.config[node.key])
+      }
+    }
+    if (!staged) await this.persist(g, data)
     return g
+  }
+
+  /** Resolve saved bindings without running any candidate code or copying private settings into the plan. */
+  async reviewExchange(manifests: PluginManifest[], stop: StudioRef[], choices: Record<string, Record<string,string>>) {
+    const active = [...this.active.values()]
+    const removed = new Set([...stop.map(r => r.id), ...manifests.map(m => m.id)])
+    const prior = new ServiceGraph(active)
+    const nodes = active.filter(g => !removed.has(g.manifest.id)).map(({ manifest, data }) => ({ manifest, data }))
+    for (const manifest of manifests) {
+      let bindings = this.active.get(manifest.id)?.data.bindings
+      try { bindings = JSON.parse(await readFile(this.file(manifest), 'utf8')).bindings }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err }
+      nodes.push({ manifest, data: { ...blank(), bindings: { ...bindings, ...choices[manifest.id] } } })
+    }
+    const graph = new ServiceGraph(nodes)
+    const issues: string[] = [], links: string[] = [], order: string[] = []
+    const options: {id:string; key:string; candidates:string[]; selected:string}[] = []
+    const visited = new Set<string>()
+    const visit = (n: typeof nodes[number]) => {
+      const id = n.manifest.id
+      if (visited.has(id)) return
+      visited.add(id)
+      const old = this.active.get(id)
+      const error = graph.diagnose(n)
+      if (error && (removed.has(id) || !old || prior.diagnose(old) !== error)) issues.push(id + ' · ' + error)
+      const previous = old && prior.inspect(old).requires
+      for (const edge of graph.inspect(n).requires) {
+        if (!edge.fixed && edge.candidates.length>1)
+          options.push({id,key:edge.key,candidates:edge.candidates,selected:edge.selected})
+        const from = previous?.find(e => e.key === edge.key)?.provider
+        if (removed.has(id) || from !== edge.provider || removed.has(edge.provider)) {
+          links.push(id + ' · ' + edge.key + '@' + edge.version + ' → ' + (edge.provider || edge.error) + (edge.optional ? '（可选）' : ''))
+          if (edge.optional && edge.error && !edge.error.startsWith('缺少提供方')) issues.push(id + ' · ' + edge.error)
+        }
+        const provider = nodes.find(x => x.manifest.id === edge.provider)
+        if (provider) visit(provider)
+      }
+      if (removed.has(id)) order.push(id)
+    }
+    nodes.forEach(visit)
+    return { issues, links, order, options }
+  }
+
+  async stageExchange(targets: PluginLifecycleTarget[], choices: Record<string,Record<string,string>>) {
+    const prepared: Guest[] = []
+    for (const t of targets) {
+      const g = await this.prepare(t, false, true)
+      g.data.bindings = { ...g.data.bindings, ...choices[t.manifest.id] }
+      prepared.push(g)
+    }
+    const created: string[] = []
+    const discard = async () => { for (const path of created) await rm(path, { force: true }) }
+    try {
+      for (const g of prepared) {
+        const file = this.file(g.manifest)
+        await mkdir(dirname(file), { recursive: true })
+        try {
+          await writeFile(file, JSON.stringify(g.data), { flag: 'wx', mode: 0o600 })
+          created.push(file)
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+          const saved = JSON.parse(await readFile(file, 'utf8'))
+          if (JSON.stringify(saved.bindings ?? {}) !== JSON.stringify(g.data.bindings)) throw Error('已有不同服务绑定，请先检查已有版本')
+        }
+      }
+    } catch (e) { await discard(); throw e }
+    return { discard, activate: () => { for (const g of prepared) this.commit(g) } }
   }
 
   commit(g: Guest) {

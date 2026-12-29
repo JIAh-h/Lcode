@@ -74,14 +74,17 @@ export function rebuildIndex(opts: RebuildOptions): RebuildReport {
 
   if (opts.sessionId === undefined && wantedWorkspace === null) {
     // 安装记录和启用意图不在会话日志中。缺失时不能通过扫描磁盘自动授予插件权限。
-    const plugins = readInstalledPlugins(opts.home)
+    const { plugins, receipts } = readInstalledPlugins(opts.home)
     closeIndexDb(opts.home)
     dropIndexDb(opts.home)
     createEmptyIndexDb(opts.home)
-    if (plugins.length) {
+    if (plugins.length || receipts) {
       const index = openIndexDb({ home: opts.home })
       const insert = index.prepare(`INSERT INTO plugins (${pluginColumns.join(',')}) VALUES (${pluginColumns.map(k => '@' + k).join(',')})`)
-      index.transaction(() => { for (const row of plugins) insert.run(row) })()
+      index.transaction(() => {
+        for (const row of plugins) insert.run(row)
+        if (receipts) index.prepare('INSERT INTO plugin_receipts VALUES (1, ?)').run(receipts.state)
+      })()
     }
   }
   const db = openIndexDb({ home: opts.home })
@@ -151,12 +154,16 @@ const pluginColumns = [
   'install_path', 'source', 'engines_lcode', 'granted_at', 'installed_at', 'activated_at',
 ] as const
 
-function readInstalledPlugins(home: string): unknown[] {
+function readInstalledPlugins(home: string) {
   try {
-    return openIndexDb({ home }).prepare(`SELECT ${pluginColumns.join(',')} FROM plugins`).all()
+    const db = openIndexDb({ home })
+    return db.transaction(() => ({
+      plugins: db.prepare(`SELECT ${pluginColumns.join(',')} FROM plugins`).all(),
+      receipts: db.prepare('SELECT state FROM plugin_receipts').get() as { state: string } | undefined,
+    }))()
   } catch {
     // 与会话元数据一致，整个旧库不可读时保持可重建。切勿猜测用户曾批准哪些包。
-    return []
+    return { plugins: [], receipts: undefined }
   }
 }
 

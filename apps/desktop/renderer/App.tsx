@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { PluginCenter } from './pages/PluginCenter.tsx'
 import { AppShell } from './components/AppShell.tsx'
 import { ApprovalDialog } from './components/ApprovalDialog.tsx'
 import { CloseConfirm } from './components/CloseConfirm.tsx'
@@ -54,6 +55,7 @@ export function App() {
           <Route path="/sessions/:sessionId/recovery" element={<RecoveryPage />} />
           <Route path="/sessions/:sessionId/fork" element={<ForkPage />} />
           <Route path="/sessions/:sessionId/error" element={<ErrorPage />} />
+          <Route path="/plugins" element={<PluginCenter />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

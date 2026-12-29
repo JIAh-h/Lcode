@@ -1,4 +1,5 @@
 import type { ToolDefinition } from '@lcode/tools'
+export { createPluginExportTool, type OfferPluginExport } from './export.ts'
 export { studioTools } from './actions.ts'
 
 /**

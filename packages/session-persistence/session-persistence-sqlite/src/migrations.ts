@@ -53,6 +53,8 @@ export const MIGRATIONS: readonly Migration[] = [
     sql: ['ALTER TABLE steps ADD COLUMN cache_read_tokens INTEGER'],
   },
   { version: 4, name: '0004-compact-stream-and-search', sql: COMPACT_INDEX_SQL },
+  { version: 5, name: '0005-plugin-receipts',
+    sql: ['CREATE TABLE plugin_receipts (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), state TEXT NOT NULL)'] },
 ]
 
 /** 迁移脚本内容的 sha256（`schema_migrations.checksum`） */
